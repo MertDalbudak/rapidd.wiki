@@ -1,352 +1,209 @@
-# Deployment & Production
+# Configuration
 
-This guide covers deploying Rapidd applications to production, including Docker setup, environment configuration, security headers, and a production checklist.
+Rapidd is configured through environment variables (`.env`) and `config/app.json`. Every setting has a sensible default, so the only required variable is `DATABASE_URL`.
 
-## Build for Production
+## Environment Variables
 
-### 1. Compile TypeScript
+### Database (Required)
 
-```bash
-npm run build
-# or: npx tsc
-```
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DATABASE_URL` | **required** | Prisma connection string. Must start with `postgresql://`, `postgres://`, `mysql://`, or `mariadb://` |
+| `DATABASE_URL_ADMIN` | same as `DATABASE_URL` | Separate connection that bypasses RLS. Used for auth queries |
+| `DATABASE_PROVIDER` | auto-detected | Override auto-detection: `postgresql` or `mysql` |
 
-This outputs compiled JavaScript to `dist/`.
+### Server
 
-### 2. Generate Prisma Client
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NODE_ENV` | `development` | `development`, `production`, or `test` |
+| `HOST` | `0.0.0.0` | Server bind address |
+| `PORT` | `3000` | Server port |
+| `ALLOWED_ORIGINS` | (none) | Comma-separated list of allowed CORS origins. In development, all origins are allowed |
+| `COOKIE_SECRET` | (none) | Secret for signed cookies. Required when using cookie auth strategy |
+| `TRUST_PROXY` | `true` in production | Enable `X-Forwarded-For` header parsing |
 
-```bash
-npx prisma generate
-```
+### Authentication
 
-### 3. Start
+All auth settings are auto-configured when a user table is detected. Override only when needed.
 
-```bash
-NODE_ENV=production node dist/main.js
-```
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `JWT_SECRET` | auto-generated | Secret for signing access tokens. **Required in production** — server refuses to start without it |
+| `JWT_REFRESH_SECRET` | auto-generated | Secret for signing refresh tokens. **Required in production** |
+| `AUTH_SESSION_STORAGE` | `redis` | Session store: `redis` or `memory` |
+| `AUTH_SESSION_TTL` | `86400` (24h) | Session time-to-live in seconds |
+| `AUTH_SALT_ROUNDS` | `10` | bcrypt salt rounds for password hashing |
+| `AUTH_ACCESS_TOKEN_EXPIRY` | `1d` | Access token lifetime (e.g., `1h`, `7d`, `30m`) |
+| `AUTH_REFRESH_TOKEN_EXPIRY` | `7d` | Refresh token lifetime |
+| `DB_USER_TABLE` | auto-detected | Override the user model name (e.g., `accounts`) |
+| `DB_USER_PASSWORD_FIELD` | auto-detected | Override the password field name (e.g., `hash`) |
+| `DB_USER_IDENTIFIER_FIELDS` | auto-detected | Comma-separated login identifier fields (e.g., `email,username`) |
+| `AUTH_STRATEGIES` | `bearer` | Comma-separated auth strategies: `bearer`, `basic`, `cookie`, `header` |
+| `AUTH_COOKIE_NAME` | `token` | Cookie name when using cookie strategy |
+| `AUTH_CUSTOM_HEADER` | `X-Auth-Token` | Header name when using header strategy |
 
-## Docker
+### API Settings
 
-### Dockerfile
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `API_RESULT_LIMIT` | `500` | Maximum records returned per query (hard cap) |
+| `REQUEST_TIMEOUT` | `10000` | Default timeout in ms for ApiClient requests |
+| `API_MAX_RETRIES` | `2` | Default retry count for ApiClient requests |
 
-```dockerfile
-FROM node:24-alpine AS builder
+### Rate Limiting
 
-WORKDIR /app
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_ENABLED` | `true` | Enable/disable rate limiting globally |
+| `RATE_LIMIT_WINDOW_MS` | `900000` (15min) | Default rate limit window |
+| `RATE_LIMIT_MAX_REQUESTS` | `100` | Default max requests per window |
 
-# Install dependencies
-COPY package*.json ./
-RUN npm ci
+### Redis
 
-# Copy source
-COPY . .
+Redis is optional. When `REDIS_HOST` is not set, rate limiting and sessions fall back to in-memory storage.
 
-# Generate Prisma client
-RUN npx prisma generate
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `REDIS_HOST` | (none) | Redis server hostname. When unset, memory fallback is used |
+| `REDIS_PORT` | `6379` | Redis server port |
+| `REDIS_PASSWORD` | (none) | Redis password |
+| `REDIS_DB_RATE_LIMIT` | `0` | Redis database index for rate limiting |
+| `REDIS_DB_AUTH` | `1` | Redis database index for session storage |
 
-# Build TypeScript
-RUN npm run build
+### Row-Level Security
 
-# ── Production stage ─────────────────────────
-FROM node:24-alpine
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RLS_ENABLED` | auto (`true` for PostgreSQL, `false` for MySQL) | Override auto-detection |
+| `RLS_NAMESPACE` | `app` | Namespace prefix for SQL session variables |
 
-WORKDIR /app
+RLS variables are configured in `src/config/rls.ts` — not via environment variables. See [Row-Level Security](Row‐Level-Security-(RLS)) for details.
 
-# Copy built output and dependencies
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/locales ./locales
-COPY --from=builder /app/templates ./templates
-COPY --from=builder /app/config ./config
+## config/app.json
 
-# Don't run as root
-RUN addgroup -g 1001 -S appgroup && \
-    adduser -S appuser -u 1001 -G appgroup
-USER appuser
+The `config/app.json` file configures external services, email providers, and supported languages.
 
-EXPOSE 3000
+### Structure
 
-CMD ["node", "dist/main.js"]
-```
-
-### docker-compose.yml
-
-```yaml
-version: '3.8'
-
-services:
-  app:
-    build: .
-    ports:
-      - "3000:3000"
-    environment:
-      NODE_ENV: production
-      DATABASE_URL: postgresql://app:password@db:5432/mydb
-      DATABASE_URL_ADMIN: postgresql://admin:password@db:5432/mydb
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
-      REDIS_HOST: redis
-      ALLOWED_ORIGINS: yourdomain.com
-      COOKIE_SECRET: ${COOKIE_SECRET}
-    depends_on:
-      - db
-      - redis
-    restart: unless-stopped
-
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: mydb
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    restart: unless-stopped
-
-  redis:
-    image: redis:7-alpine
-    command: redis-server --appendonly yes
-    volumes:
-      - redisdata:/data
-    restart: unless-stopped
-
-volumes:
-  pgdata:
-  redisdata:
-```
-
-### Start
-
-```bash
-docker-compose up -d
-```
-
-## Environment Configuration
-
-### Required in Production
-
-| Variable | Why |
-|----------|-----|
-| `DATABASE_URL` | Database connection |
-| `JWT_SECRET` | Persistent access token signing |
-| `JWT_REFRESH_SECRET` | Persistent refresh token signing |
-| `ALLOWED_ORIGINS` | CORS security |
-| `COOKIE_SECRET` | Signed cookies (if using cookie auth) |
-
-### Recommended in Production
-
-| Variable | Why |
-|----------|-----|
-| `DATABASE_URL_ADMIN` | Separate RLS-bypass connection for auth |
-| `REDIS_HOST` | Distributed rate limiting and sessions |
-| `TRUST_PROXY=true` | Correct IP resolution behind a reverse proxy |
-| `NODE_ENV=production` | Enables security headers, rate limiting, strict CORS |
-
-### Generate Secrets
-
-```bash
-# Generate a random JWT secret
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-
-# Or with openssl
-openssl rand -hex 32
-```
-
-## Security Headers
-
-Rapidd automatically sets security headers in production:
-
-| Header | Value | Purpose |
-|--------|-------|---------|
-| `X-Content-Type-Options` | `nosniff` | Prevents MIME type sniffing |
-| `Referrer-Policy` | `strict-origin-when-cross-origin` | Controls referrer information |
-| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | Prevents embedding and XSS |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Disables browser APIs |
-| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Forces HTTPS (production only) |
-
-## CORS
-
-### Development
-All origins allowed (`origin: *`).
-
-### Production
-Strict origin checking based on `ALLOWED_ORIGINS`:
-
-```env
-ALLOWED_ORIGINS=example.com,app.example.com
-```
-
-- Exact hostname matching (strips protocol prefix)
-- Subdomain matching: `app.example.com` is allowed if `example.com` is in the list
-- Requests without an `Origin` header are allowed (non-browser requests)
-
-## Reverse Proxy
-
-### Nginx
-
-```nginx
-server {
-    listen 80;
-    server_name api.example.com;
-    return 301 https://$server_name$request_uri;
+```json
+{
+    "services": { ... },
+    "emails": { ... },
+    "languages": [ ... ]
 }
+```
 
-server {
-    listen 443 ssl;
-    server_name api.example.com;
+### Services
 
-    ssl_certificate /etc/ssl/certs/api.example.com.pem;
-    ssl_certificate_key /etc/ssl/private/api.example.com.key;
+Define external API services for use with `ApiClient`. See [ApiClient](ApiClient) for full documentation.
 
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # WebSocket support (if needed)
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+```json
+{
+    "services": {
+        "MyAPI": {
+            "hostname": "api.example.com",
+            "path": "/v1",
+            "secure": true,
+            "headers": {
+                "Accept": "application/json"
+            },
+            "authorization": {
+                "type": "bearer",
+                "token": "your-token"
+            },
+            "endpoints": {
+                "getUser": {
+                    "path": "/users/{{id}}",
+                    "method": "GET"
+                }
+            }
+        }
     }
 }
 ```
 
-Set `TRUST_PROXY=true` so Fastify reads `X-Forwarded-For` for client IPs.
+### Emails
 
-## Graceful Shutdown
+Define SMTP configurations for the Mailer utility. See [Mailer](Mailer) for full documentation.
 
-Rapidd handles shutdown automatically:
-
-1. **`onClose` hook** — Disconnects all Prisma clients and connection pools
-2. **`uncaughtException`** — Logs the error and exits with code 1
-3. **`unhandledRejection`** — Logs but doesn't exit (to avoid masking real issues)
-
-For Docker, the Node process receives `SIGTERM` on container stop. Fastify handles this by closing the server gracefully.
-
-## Logging
-
-### Development
-Fastify's built-in Pino logger is enabled with standard log levels.
-
-### Production
-Same logger with JSON output (Pino's default). Pipe to a log aggregator:
-
-```bash
-node dist/main.js | pino-pretty          # Pretty print for debugging
-node dist/main.js | pino-elasticsearch   # Send to Elasticsearch
-```
-
-### Test
-Logger is disabled to keep test output clean.
-
-### Prisma Logging
-
-| NODE_ENV | Log Levels |
-|----------|------------|
-| `development` | `query`, `error`, `warn` |
-| `production` | `error` only |
-
-## Health Checks
-
-Rapidd doesn't include a health check endpoint by default. Add one:
-
-```typescript
-fastify.get('/health', async () => {
-    return { status: 'ok', timestamp: new Date().toISOString() };
-});
-```
-
-For more thorough health checks:
-
-```typescript
-import { prisma } from '@rapidd/core';
-
-fastify.get('/health', async () => {
-    try {
-        await prisma.$queryRaw`SELECT 1`;
-        return { status: 'ok', db: 'connected' };
-    } catch {
-        return { status: 'degraded', db: 'disconnected' };
+```json
+{
+    "emails": {
+        "default": {
+            "host": "smtp.example.com",
+            "port": 587,
+            "secure": false,
+            "user": "noreply@example.com",
+            "password": "your-smtp-password",
+            "from": "\"My App\" <noreply@example.com>",
+            "name": "My App"
+        }
     }
-});
+}
 ```
 
-## Static Files
+### Languages
 
-If the `public/static/` directory exists, Fastify serves it at `/static/`:
+Array of supported language codes. The first entry that has a matching locale file becomes the default.
 
-```
-public/
-  static/
-    logo.png     → GET /static/logo.png
-    styles.css   → GET /static/styles.css
-```
-
-Override the path:
-```env
-PUBLIC_STATIC=/app/assets
-```
-
-## Production Checklist
-
-### Security
-- [ ] `JWT_SECRET` and `JWT_REFRESH_SECRET` are set (server won't start without them)
-- [ ] `COOKIE_SECRET` is set (if using cookie auth)
-- [ ] `ALLOWED_ORIGINS` is set (not allowing all origins)
-- [ ] `NODE_ENV=production`
-- [ ] `TRUST_PROXY=true` (if behind a reverse proxy)
-- [ ] HTTPS is configured (via reverse proxy or load balancer)
-- [ ] Database credentials use a dedicated app user (not root/admin)
-- [ ] `DATABASE_URL_ADMIN` is set for RLS (separate admin connection)
-
-### Performance
-- [ ] Redis is configured (`REDIS_HOST`) for rate limiting and sessions
-- [ ] `API_RESULT_LIMIT` is set to a reasonable value
-- [ ] Database indexes exist on columns used in filters and sorts
-- [ ] Prisma client is generated (`npx prisma generate`)
-
-### Reliability
-- [ ] Docker container runs as non-root user
-- [ ] `restart: unless-stopped` in docker-compose
-- [ ] Database volumes are persistent
-- [ ] Log aggregation is configured
-- [ ] Health check endpoint exists
-
-### Monitoring
-- [ ] Rate limit headers are monitored
-- [ ] Error response rates are tracked
-- [ ] Database connection pool usage is monitored
-- [ ] Redis connectivity is monitored
-
-## Scaling
-
-### Horizontal Scaling
-
-Rapidd is stateless when using Redis for sessions and rate limiting:
-
-```yaml
-services:
-  app:
-    build: .
-    deploy:
-      replicas: 3
-    environment:
-      REDIS_HOST: redis
-      # All instances share Redis for sessions and rate limits
+```json
+{
+    "languages": [
+        "en_US",
+        "de_DE",
+        "fr_FR",
+        "es_ES",
+        "tr_TR"
+    ]
+}
 ```
 
-### Database Scaling
+Language codes must match filenames in the `locales/` directory (e.g., `locales/en_US.json`).
 
-- Use read replicas for `DATABASE_URL`
-- Use the primary for `DATABASE_URL_ADMIN`
-- Connection pooling is handled by Prisma (via the pg pool)
+## Path Conventions
 
-### Caveats
+Rapidd uses `process.cwd()` as the project root. The following paths are derived automatically:
 
-- **Without Redis**, rate limits and sessions are per-process and not shared
-- **Template cache** is per-process (memory). No issue for production since templates don't change at runtime
-- **OAuth token cache** (ApiClient) is per-process. Multiple instances may fetch separate tokens, which is fine
+| Path | Default | Override |
+|------|---------|----------|
+| Routes | `dist/routes/` | `ROUTES_PATH` env var or `buildApp({ routesPath })` |
+| Locales | `locales/` | `STRINGS_PATH` env var |
+| Public/Static | `public/static/` | `PUBLIC_PATH` / `PUBLIC_STATIC` env vars |
+| Email templates | `templates/email/` | Hardcoded |
+| Email layouts | `templates/layouts/` | Hardcoded |
+| Config file | `config/app.json` | Hardcoded |
+
+## TypeScript Configuration
+
+Recommended `tsconfig.json`:
+
+```json
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "commonjs",
+        "lib": ["ES2022"],
+        "outDir": "./dist",
+        "rootDir": ".",
+        "strict": true,
+        "esModuleInterop": true,
+        "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "resolveJsonModule": true,
+        "declaration": true,
+        "declarationMap": true,
+        "sourceMap": true
+    },
+    "include": ["src/**/*", "routes/**/*", "main.ts"],
+    "exclude": ["node_modules", "dist", "__test__"]
+}
+```
+
+## Best Practices
+
+1. **Always set `JWT_SECRET` and `JWT_REFRESH_SECRET` in production** - The server refuses to start without them. In development, secrets are auto-generated with a console warning
+2. **Use `DATABASE_URL_ADMIN`** when using RLS - The admin connection bypasses RLS for auth queries
+3. **Set `ALLOWED_ORIGINS`** in production - Development mode allows all origins by default
+4. **Use Redis in production** - In-memory rate limiting and sessions don't scale across instances
+5. **Keep `API_RESULT_LIMIT` reasonable** - Large limits can cause memory issues with deeply nested includes
