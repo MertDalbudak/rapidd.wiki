@@ -384,7 +384,7 @@ PostgreSQL users get an additional layer: **Row-Level Security (RLS)**, which en
 
 **For PostgreSQL users:** Use both. ACL handles the application logic (field hiding, create validation, complex business rules), and RLS provides a safety net at the database level.
 
-See [Row-Level Security](Row-Level-Security) for details on setting up RLS policies.
+See [Row-Level Security](Row‐Level-Security-(RLS)) for details on setting up RLS policies.
 
 ## Limitations
 
