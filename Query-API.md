@@ -11,7 +11,7 @@ For a model named `users`:
 | `GET` | `/api/v1/users` | List records (paginated) |
 | `GET` | `/api/v1/users/:id` | Get single record |
 | `POST` | `/api/v1/users` | Create record |
-| `PUT` | `/api/v1/users/:id` | Update record |
+| `PATCH` | `/api/v1/users/:id` | Update record |
 | `DELETE` | `/api/v1/users/:id` | Delete record |
 
 ## Query Parameters
@@ -345,7 +345,7 @@ Use tilde (`~`) to separate composite key values:
 
 ```
 GET /api/v1/enrollments/student123~course456
-PUT /api/v1/enrollments/student123~course456
+PATH /api/v1/enrollments/student123~course456
 DELETE /api/v1/enrollments/student123~course456
 ```
 
