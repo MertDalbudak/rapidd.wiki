@@ -11,19 +11,19 @@ Welcome to the Rapidd documentation. Rapidd is a code-first REST API framework f
 - **[Configuration](Configuration)** - Environment variables, `config/app.json`, and project structure
 - **[Query API](Query-API)** - Filtering, sorting, pagination, relations, and field selection
 - **[Authentication](Authentication)** - JWT, refresh tokens, multi-strategy auth, session stores
-- **[Access Control (ACL)](Access-Control)** - Per-model read/write/delete permissions and field omission
+- **[Access Control (ACL)](Access-Control-(ACL))** - Per-model read/write/delete permissions and field omission
 - **[Model Middleware](Model-Middleware)** - Before/after hooks for CRUD operations
-- **[Row-Level Security (RLS)](Row-Level-Security)** - Database-enforced per-user access via PostgreSQL RLS
+- **[Row-Level Security (RLS)](Row‐Level-Security-(RLS))** - Database-enforced per-user access via PostgreSQL RLS
 
 ### Utilities
 - **[ApiClient](ApiClient)** - Config-driven HTTP client with auth, retries, and fluent builder
 - **[Mailer](Mailer)** - SMTP email with EJS templates, layouts, and i18n
 - **[File Uploads](File-Uploads)** - Multipart uploads with MIME validation and type presets
 - **[Rate Limiting](Rate-Limiting)** - Redis + in-memory fallback, per-path configuration
-- **[Internationalization (i18n)](Internationalization)** - Multi-language support with parameter interpolation
+- **[Internationalization (i18n)](Internationalization-(i18n))** - Multi-language support with parameter interpolation
 
 ### Deployment
-- **[Deployment & Production](Deployment)** - Docker, environment, security headers, and production checklist
+- **[Deployment & Production](Deployment-&-Production)** - Docker, environment, security headers, and production checklist
 
 ---
 
@@ -57,6 +57,5 @@ your-project/
     layouts/               # Email layout wrappers
   config/
     app.json               # Services, emails, languages
-    rate-limit.json        # Rate limit
   .env                     # Environment configuration
 ```
