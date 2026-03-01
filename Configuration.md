@@ -1,0 +1,209 @@
+# Configuration
+
+Rapidd is configured through environment variables (`.env`) and `config/app.json`. Every setting has a sensible default, so the only required variable is `DATABASE_URL`.
+
+## Environment Variables
+
+### Database (Required)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DATABASE_URL` | **required** | Prisma connection string. Must start with `postgresql://`, `postgres://`, `mysql://`, or `mariadb://` |
+| `DATABASE_URL_ADMIN` | same as `DATABASE_URL` | Separate connection that bypasses RLS. Used for auth queries |
+| `DATABASE_PROVIDER` | auto-detected | Override auto-detection: `postgresql` or `mysql` |
+
+### Server
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NODE_ENV` | `development` | `development`, `production`, or `test` |
+| `HOST` | `0.0.0.0` | Server bind address |
+| `PORT` | `3000` | Server port |
+| `ALLOWED_ORIGINS` | (none) | Comma-separated list of allowed CORS origins. In development, all origins are allowed |
+| `COOKIE_SECRET` | (none) | Secret for signed cookies. Required when using cookie auth strategy |
+| `TRUST_PROXY` | `true` in production | Enable `X-Forwarded-For` header parsing |
+
+### Authentication
+
+All auth settings are auto-configured when a user table is detected. Override only when needed.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `JWT_SECRET` | auto-generated | Secret for signing access tokens. **Set this in production** (auto-generated secrets don't persist across restarts) |
+| `JWT_REFRESH_SECRET` | auto-generated | Secret for signing refresh tokens |
+| `AUTH_SESSION_STORAGE` | `redis` | Session store: `redis` or `memory` |
+| `AUTH_SESSION_TTL` | `86400` (24h) | Session time-to-live in seconds |
+| `AUTH_SALT_ROUNDS` | `10` | bcrypt salt rounds for password hashing |
+| `AUTH_ACCESS_TOKEN_EXPIRY` | `1d` | Access token lifetime (e.g., `1h`, `7d`, `30m`) |
+| `AUTH_REFRESH_TOKEN_EXPIRY` | `7d` | Refresh token lifetime |
+| `DB_USER_TABLE` | auto-detected | Override the user model name (e.g., `accounts`) |
+| `DB_USER_PASSWORD_FIELD` | auto-detected | Override the password field name (e.g., `hash`) |
+| `DB_USER_IDENTIFIER_FIELDS` | auto-detected | Comma-separated login identifier fields (e.g., `email,username`) |
+| `AUTH_STRATEGIES` | `bearer` | Comma-separated auth strategies: `bearer`, `basic`, `cookie`, `header` |
+| `AUTH_COOKIE_NAME` | `token` | Cookie name when using cookie strategy |
+| `AUTH_CUSTOM_HEADER` | `X-Auth-Token` | Header name when using header strategy |
+
+### API Settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `API_RESULT_LIMIT` | `500` | Maximum records returned per query (hard cap) |
+| `REQUEST_TIMEOUT` | `10000` | Default timeout in ms for ApiClient requests |
+| `API_MAX_RETRIES` | `2` | Default retry count for ApiClient requests |
+
+### Rate Limiting
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_ENABLED` | `true` | Enable/disable rate limiting globally |
+| `RATE_LIMIT_WINDOW_MS` | `900000` (15min) | Default rate limit window |
+| `RATE_LIMIT_MAX_REQUESTS` | `100` | Default max requests per window |
+
+### Redis
+
+Redis is optional. When `REDIS_HOST` is not set, rate limiting and sessions fall back to in-memory storage.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `REDIS_HOST` | (none) | Redis server hostname. When unset, memory fallback is used |
+| `REDIS_PORT` | `6379` | Redis server port |
+| `REDIS_PASSWORD` | (none) | Redis password |
+| `REDIS_DB_RATE_LIMIT` | `0` | Redis database index for rate limiting |
+| `REDIS_DB_AUTH` | `1` | Redis database index for session storage |
+
+### Row-Level Security
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RLS_ENABLED` | auto (`true` for PostgreSQL, `false` for MySQL) | Override auto-detection |
+| `RLS_NAMESPACE` | `app` | PostgreSQL config namespace for RLS variables |
+| `RLS_USER_ID` | `current_user_id` | Variable name for user ID in RLS policies |
+| `RLS_USER_ROLE` | `current_user_role` | Variable name for user role in RLS policies |
+
+## config/app.json
+
+The `config/app.json` file configures external services, email providers, and supported languages.
+
+### Structure
+
+```json
+{
+    "services": { ... },
+    "emails": { ... },
+    "languages": [ ... ]
+}
+```
+
+### Services
+
+Define external API services for use with `ApiClient`. See [ApiClient](ApiClient) for full documentation.
+
+```json
+{
+    "services": {
+        "MyAPI": {
+            "hostname": "api.example.com",
+            "path": "/v1",
+            "secure": true,
+            "headers": {
+                "Accept": "application/json"
+            },
+            "authorization": {
+                "type": "bearer",
+                "token": "your-token"
+            },
+            "endpoints": {
+                "getUser": {
+                    "path": "/users/{{id}}",
+                    "method": "GET"
+                }
+            }
+        }
+    }
+}
+```
+
+### Emails
+
+Define SMTP configurations for the Mailer utility. See [Mailer](Mailer) for full documentation.
+
+```json
+{
+    "emails": {
+        "default": {
+            "host": "smtp.example.com",
+            "port": 587,
+            "secure": false,
+            "user": "noreply@example.com",
+            "password": "your-smtp-password",
+            "from": "\"My App\" <noreply@example.com>",
+            "name": "My App"
+        }
+    }
+}
+```
+
+### Languages
+
+Array of supported language codes. The first entry that has a matching locale file becomes the default.
+
+```json
+{
+    "languages": [
+        "en_US",
+        "de_DE",
+        "fr_FR",
+        "es_ES",
+        "tr_TR"
+    ]
+}
+```
+
+Language codes must match filenames in the `locales/` directory (e.g., `locales/en_US.json`).
+
+## Path Conventions
+
+Rapidd uses `process.cwd()` as the project root. The following paths are derived automatically:
+
+| Path | Default | Override |
+|------|---------|----------|
+| Routes | `dist/routes/` | `ROUTES_PATH` env var or `buildApp({ routesPath })` |
+| Locales | `locales/` | `STRINGS_PATH` env var |
+| Public/Static | `public/static/` | `PUBLIC_PATH` / `PUBLIC_STATIC` env vars |
+| Email templates | `templates/email/` | Hardcoded |
+| Email layouts | `templates/layouts/` | Hardcoded |
+| Config file | `config/app.json` | Hardcoded |
+
+## TypeScript Configuration
+
+Recommended `tsconfig.json`:
+
+```json
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "commonjs",
+        "lib": ["ES2022"],
+        "outDir": "./dist",
+        "rootDir": ".",
+        "strict": true,
+        "esModuleInterop": true,
+        "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "resolveJsonModule": true,
+        "declaration": true,
+        "declarationMap": true,
+        "sourceMap": true
+    },
+    "include": ["src/**/*", "routes/**/*", "main.ts"],
+    "exclude": ["node_modules", "dist", "__test__"]
+}
+```
+
+## Best Practices
+
+1. **Always set `JWT_SECRET` in production** - Auto-generated secrets change on restart, invalidating all sessions
+2. **Use `DATABASE_URL_ADMIN`** when using RLS - The admin connection bypasses RLS for auth queries
+3. **Set `ALLOWED_ORIGINS`** in production - Development mode allows all origins by default
+4. **Use Redis in production** - In-memory rate limiting and sessions don't scale across instances
+5. **Keep `API_RESULT_LIMIT` reasonable** - Large limits can cause memory issues with deeply nested includes
