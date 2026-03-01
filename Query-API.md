@@ -219,7 +219,7 @@ When ACL rules are defined for a related model:
 - **`getOmitFields`** removes fields from included relation data
 - Relations where ACL returns `false` are silently excluded
 
-See [Access Control](Access-Control) for details.
+See [Access Control](Access-Control-(ACL)) for details.
 
 ---
 
