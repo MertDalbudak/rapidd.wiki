@@ -4,9 +4,9 @@ Rapidd supports database-enforced Row-Level Security for PostgreSQL. RLS policie
 
 ## How It Works
 
-1. Rapidd stores the authenticated user's ID and role in PostgreSQL session variables
-2. Your RLS policies read these variables to filter rows
-3. Every query automatically includes the user context, enforced at the database level
+1. You define a function in `src/config/rls.ts` that maps request data to SQL session variables
+2. Rapidd sets those variables before every database query
+3. Your PostgreSQL RLS policies read the variables to filter rows
 
 This happens transparently — you write standard Prisma code and RLS is applied automatically.
 
@@ -26,21 +26,72 @@ RLS_ENABLED=false  # Force disable
 ## Architecture
 
 ```
-Request → Auth Plugin (sets request.user) → RLS Plugin (sets AsyncLocalStorage context)
+Request → Auth Plugin (sets request.user) → RLS Plugin (calls rlsContext(request))
+    → Stores variables in AsyncLocalStorage
     → Model query → Prisma $allOperations extension
         → Wraps in transaction
-        → SET LOCAL app.current_user_id = '123'
-        → SET LOCAL app.current_user_role = 'user'
+        → SET LOCAL app.variable_name = 'value'  (for each variable)
         → Execute actual query (RLS policies apply)
 ```
 
 Key components:
 
-1. **AsyncLocalStorage** - Carries user context across async boundaries within a request
-2. **Prisma `$allOperations` extension** - Intercepts every Prisma query
-3. **Transaction wrapping** - Each query is wrapped in a transaction to scope the `SET LOCAL` variables
+1. **`src/config/rls.ts`** - Your function that decides which variables to set
+2. **AsyncLocalStorage** - Carries variables across async boundaries within a request
+3. **Prisma `$allOperations` extension** - Intercepts every Prisma query
+4. **Transaction wrapping** - Each query is wrapped in a transaction to scope the `SET LOCAL` variables
 
 ## Configuration
+
+### The RLS Config File
+
+`src/config/rls.ts` exports a function that receives the Fastify request and returns key-value pairs. Each key becomes a SQL session variable name, each value is set per-request.
+
+```typescript
+// src/config/rls.ts
+import type { RlsContextFn } from '../types';
+
+const rlsContext: RlsContextFn = (request) => {
+    return {
+        current_user_id: request.user?.id ?? null,
+        current_user_role: request.user?.role ?? null,
+    };
+};
+
+export default rlsContext;
+```
+
+This sets:
+```sql
+SET LOCAL app.current_user_id = '123';
+SET LOCAL app.current_user_role = 'admin';
+```
+
+**The function is not tied to `request.user`.** You can read from headers, body, or any custom property:
+
+```typescript
+const rlsContext: RlsContextFn = (request) => {
+    return {
+        current_tenant_id: request.headers['x-tenant-id'] ?? null,
+        current_user_id: request.user?.id ?? null,
+    };
+};
+```
+
+**Returning `null` for a variable skips it.** Returning an empty object (`{}`) means no variables are set and RLS policies receive empty `current_setting()` values.
+
+### Async Config Functions
+
+The function can be async if you need to look up data:
+
+```typescript
+const rlsContext: RlsContextFn = async (request) => {
+    const tenantId = await resolveTenant(request.headers['x-api-key']);
+    return {
+        current_tenant_id: tenantId,
+    };
+};
+```
 
 ### Environment Variables
 
@@ -48,15 +99,11 @@ Key components:
 # Auto-detected; override only if needed
 RLS_ENABLED=true
 
-# PostgreSQL session variable names
-RLS_NAMESPACE=app              # Namespace prefix
-RLS_USER_ID=current_user_id    # Variable for user ID
-RLS_USER_ROLE=current_user_role # Variable for user role
+# Namespace prefix for SQL session variables (default: app)
+RLS_NAMESPACE=app
 ```
 
-These map to PostgreSQL configuration parameters:
-- `app.current_user_id` - The authenticated user's ID
-- `app.current_user_role` - The authenticated user's role
+The namespace is prefixed to all variable names. With `RLS_NAMESPACE=app`, a variable named `current_user_id` becomes `app.current_user_id` in PostgreSQL or `@app_current_user_id` in MySQL.
 
 ### Admin Connection
 
@@ -71,6 +118,84 @@ The admin connection (`authPrisma`) is used for:
 - User lookup during login
 - Password verification
 - Token refresh (user re-fetch)
+
+## Common Patterns
+
+### User-Based Isolation
+
+```typescript
+// src/config/rls.ts
+const rlsContext: RlsContextFn = (request) => ({
+    current_user_id: request.user?.id ?? null,
+    current_user_role: request.user?.role ?? null,
+});
+```
+
+```sql
+CREATE POLICY user_posts ON posts
+    FOR ALL
+    USING (
+        author_id::text = current_setting('app.current_user_id', true)
+        OR current_setting('app.current_user_role', true) = 'admin'
+    );
+```
+
+### Multi-Tenant Isolation
+
+```typescript
+// src/config/rls.ts
+const rlsContext: RlsContextFn = (request) => ({
+    current_tenant_id: request.user?.tenantId ?? null,
+});
+```
+
+```sql
+CREATE POLICY tenant_isolation ON orders
+    FOR ALL
+    USING (
+        tenant_id::text = current_setting('app.current_tenant_id', true)
+    );
+```
+
+### Tenant + User + Department
+
+```typescript
+// src/config/rls.ts
+const rlsContext: RlsContextFn = (request) => ({
+    current_user_id: request.user?.id ?? null,
+    current_tenant_id: request.user?.tenantId ?? null,
+    current_department_id: request.user?.departmentId ?? null,
+});
+```
+
+```sql
+CREATE POLICY department_docs ON documents
+    FOR SELECT
+    USING (
+        tenant_id::text = current_setting('app.current_tenant_id', true)
+        AND department_id::text = current_setting('app.current_department_id', true)
+    );
+```
+
+### API Key Context (No User)
+
+```typescript
+// src/config/rls.ts
+const rlsContext: RlsContextFn = (request) => ({
+    api_client_id: request.apiClient?.id ?? null,
+    api_scope: request.apiClient?.scope ?? null,
+});
+```
+
+### Header-Based Tenant
+
+```typescript
+// src/config/rls.ts
+const rlsContext: RlsContextFn = (request) => ({
+    current_tenant_id: request.headers['x-tenant-id'] ?? null,
+    current_user_id: request.user?.id ?? null,
+});
+```
 
 ## Setting Up RLS in PostgreSQL
 
@@ -129,24 +254,7 @@ CREATE POLICY posts_delete ON posts
     );
 ```
 
-### 4. Company/Tenant Scoped Example
-
-For multi-tenant applications:
-
-```sql
--- Orders belong to companies; users see only their company's orders
-CREATE POLICY orders_tenant ON orders
-    FOR ALL
-    USING (
-        company_id::text IN (
-            SELECT company_id::text FROM users
-            WHERE id::text = current_setting('app.current_user_id', true)
-        )
-        OR current_setting('app.current_user_role', true) = 'admin'
-    );
-```
-
-### 5. Configure Rapidd
+### 4. Configure Rapidd
 
 ```env
 DATABASE_URL="postgresql://app_user:user-password@localhost:5432/mydb"
@@ -158,31 +266,22 @@ DATABASE_URL_ADMIN="postgresql://app_admin:admin-password@localhost:5432/mydb"
 For PostgreSQL:
 ```sql
 SET LOCAL app.current_user_id = '123';
-SET LOCAL app.current_user_role = 'user';
+SET LOCAL app.current_tenant_id = '456';
 ```
 
-`SET LOCAL` scopes the variable to the current transaction, so there's no risk of leaking user context between requests.
+`SET LOCAL` scopes the variable to the current transaction, so there's no risk of leaking context between requests.
 
 For MySQL (if enabled manually):
 ```sql
 SET @app_current_user_id = '123';
-SET @app_current_user_role = 'user';
+SET @app_current_tenant_id = '456';
 ```
 
 MySQL uses session variables (`@`) since it doesn't have `SET LOCAL`.
 
-## Variable Cleanup
-
-After each transaction, Rapidd attempts to reset variables:
-
-- PostgreSQL: `RESET app.current_user_id`
-- MySQL: `SET @app_current_user_id = NULL`
-
-This is a safety measure; `SET LOCAL` already scopes to the transaction.
-
 ## Unauthenticated Requests
 
-When no user is authenticated (`request.user` is null):
+When the `rlsContext` function returns an empty object or all null values:
 - RLS variables are **not set**
 - `current_setting('app.current_user_id', true)` returns empty string
 - Your policies should handle this case (deny access or return public data)
@@ -207,7 +306,7 @@ Both RLS and ACL control data access. They serve different purposes and can be u
 | Feature | ACL | RLS |
 |---------|-----|-----|
 | Enforcement | Application level | Database level |
-| Bypass risk | Application misconfiguration can bypass | Cannot be bypassed |
+| Bypass risk | Application bugs can bypass | Cannot be bypassed |
 | Performance | Adds `WHERE` clauses via Prisma | Native database optimization |
 | Complexity | TypeScript functions | SQL policies |
 | Supported databases | All | PostgreSQL only |
@@ -232,31 +331,10 @@ const [users, count] = await prismaTransaction([
 
 For the Model class, all operations (getMany, get, create, update, delete) automatically use transactions with RLS context.
 
-## Custom RLS Variable Names
-
-If your existing RLS policies use different variable names:
-
-```env
-RLS_NAMESPACE=myapp
-RLS_USER_ID=user_id
-RLS_USER_ROLE=user_role
-```
-
-This generates:
-```sql
-SET LOCAL myapp.user_id = '123';
-SET LOCAL myapp.user_role = 'admin';
-```
-
-Make sure your policies match:
-```sql
-USING (author_id::text = current_setting('myapp.user_id', true))
-```
-
 ## Security Notes
 
-- **Variable names are validated** - Only alphanumeric characters and underscores are allowed in `RLS_NAMESPACE`, `RLS_USER_ID`, and `RLS_USER_ROLE` to prevent SQL injection
-- **Values are sanitized** - Single quotes in user IDs/roles are escaped
+- **Variable names are validated** - Only alphanumeric characters and underscores are allowed in variable names and `RLS_NAMESPACE` to prevent SQL injection
+- **Values are sanitized** - Single quotes in values are escaped
 - **`SET LOCAL` is transaction-scoped** - Variables don't leak between requests
 - **Always use `current_setting(..., true)`** - The `true` parameter returns empty string instead of error when the variable is not set
 
@@ -278,6 +356,6 @@ NODE_ENV=development
 In development mode, Prisma logs all queries including:
 ```
 SET LOCAL app.current_user_id = '123'
-SET LOCAL app.current_user_role = 'user'
+SET LOCAL app.current_tenant_id = '456'
 SELECT * FROM posts WHERE ...
 ```
