@@ -365,10 +365,31 @@ ACL filters on relations only apply to **list relations** (one-to-many). For sin
 
 If ACL returns `false` for a related model, that relation is silently excluded from the include.
 
+## ACL vs RLS: MySQL and PostgreSQL
+
+ACL is Rapidd's **application-level** access control. It works on every database (PostgreSQL, MySQL, MariaDB) and handles most access control needs.
+
+PostgreSQL users get an additional layer: **Row-Level Security (RLS)**, which enforces access rules inside the database itself. This means even raw SQL queries or database tools respect the rules.
+
+| Concern | ACL (all databases) | RLS (PostgreSQL only) |
+|---------|---------------------|----------------------|
+| Enforcement layer | Application (Node.js) | Database engine |
+| Record-level filtering | `getAccessFilter` → Prisma `where` | `CREATE POLICY ... USING (...)` |
+| Field-level hiding | `getOmitFields` | Not supported |
+| Create permission | `canCreate` | Policies with `WITH CHECK` |
+| Bypass risk | Application bugs could skip ACL | Cannot be bypassed by app code |
+| Setup required | Edit `src/config/acl.ts` | Write SQL policies + ACL config |
+
+**For MySQL users:** ACL is your primary access control mechanism. It covers record filtering, create/update/delete permissions, and field hiding. The only thing you miss compared to PostgreSQL is database-level enforcement — meaning your access rules live in application code rather than in the database. For most applications, this is perfectly fine.
+
+**For PostgreSQL users:** Use both. ACL handles the application logic (field hiding, create validation, complex business rules), and RLS provides a safety net at the database level.
+
+See [Row-Level Security](Row-Level-Security) for details on setting up RLS policies.
+
 ## Limitations
 
 - **No field-level write control** - ACL controls which records can be written, but not which fields. Use middleware to restrict specific field updates
-- **No row-level read filtering within select** - `getAccessFilter` adds a `where` clause, but can't control which rows of a sub-relation appear. Use RLS for that
+- **No row-level read filtering within select** - `getAccessFilter` adds a `where` clause, but can't control which rows of a sub-relation appear. Use RLS for that (PostgreSQL only)
 - **Static at load time** - ACL config is loaded once when the server starts. Changes require a restart
 
 ## Best Practices
