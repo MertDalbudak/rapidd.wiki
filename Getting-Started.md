@@ -194,5 +194,5 @@ Response:
 
 - [Configuration](Configuration) - All environment variables and config options
 - [Query API](Query-API) - Filtering, sorting, pagination, and field selection
-- [Access Control](Access-Control) - Restrict who can read/write/delete
+- [Access Control](Access-Control-(ACL)) - Restrict who can read/write/delete
 - [Model Middleware](Model-Middleware) - Add business logic hooks
