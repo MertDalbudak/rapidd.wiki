@@ -375,13 +375,14 @@ const refreshDecoded = auth.verifyToken(refreshToken, true);
 ## Limitations
 
 - **Single user model** - Auth works with one user table. If you have multiple user types, use a `role` field
+- **JWT secrets required in production** - In development, secrets are auto-generated for convenience (with a console warning). In production (`NODE_ENV=production`), the server throws an error at startup if `JWT_SECRET` or `JWT_REFRESH_SECRET` is not set
 - **No OAuth2 provider support built-in** - Rapidd handles JWT auth. For social login (Google, Facebook), implement the OAuth flow in custom routes and call `auth.generateAccessToken()` after verifying the external token
 - **No email verification flow** - Rapidd provides the Mailer utility, but the verification flow (send email, confirm link) must be implemented in custom routes/middleware
 - **Session store is session-only** - There's no built-in "remember me" or persistent login. Use longer `AUTH_REFRESH_TOKEN_EXPIRY` values for that
 
 ## Best Practices
 
-1. **Set `JWT_SECRET` and `JWT_REFRESH_SECRET` in production** - Auto-generated secrets invalidate all sessions on restart
+1. **Set `JWT_SECRET` and `JWT_REFRESH_SECRET` in production** - The server will **refuse to start** in production without explicit JWT secrets. Generate them with: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
 2. **Use Redis for sessions in production** - Memory sessions don't survive restarts or scale across instances
 3. **Keep access tokens short-lived** - 15 minutes to 1 hour is typical. Use refresh tokens for longevity
 4. **Use `bearer` + `cookie` strategies together** for web apps - API clients use Bearer, browsers use cookies
