@@ -14,6 +14,18 @@ For a model named `users`:
 | `PATCH` | `/api/v1/users/:id` | Update record |
 | `DELETE` | `/api/v1/users/:id` | Delete record |
 
+### Nested Resources
+
+For models with parent-child relationships (e.g., `course` has many `teacher`):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/course/:id/teacher` | List child records |
+| `GET` | `/api/v1/course/:id/teacher/:subId` | Get single child record |
+| `POST` | `/api/v1/course/:id/teacher` | Create child record (parent ID injected) |
+| `PATCH` | `/api/v1/course/:id/teacher/:subId` | Update child record |
+| `DELETE` | `/api/v1/course/:id/teacher/:subId` | Delete child record |
+
 ## Query Parameters
 
 | Parameter | Type | Default | Description |
@@ -23,12 +35,20 @@ For a model named `users`:
 | `fields` | string | (none) | Select specific fields |
 | `limit` | number | `25` | Records per page (max: `API_RESULT_LIMIT`, default 500) |
 | `offset` | number | `0` | Number of records to skip |
-| `sortBy` | string | primary key | Field to sort by |
+| `sortBy` | string | `id` | Field to sort by |
 | `sortOrder` | string | `asc` | Sort direction: `asc` or `desc` |
+| `totalResults` | string | (none) | Set to `true` to include total count in response |
+
+When `PAGINATION_MODE=page`, additional parameters are available:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `page` | number | `1` | Page number |
+| `pageSize` | number | `25` | Records per page |
 
 ## Response Format
 
-### List Response
+### List Response (offset mode)
 
 ```json
 {
@@ -42,6 +62,26 @@ For a model named `users`:
         "limit": 25,
         "offset": 0,
         "hasMore": true
+    }
+}
+```
+
+The `total` field is only included when `totalResults=true` is passed in the query.
+
+### List Response (page mode)
+
+When `PAGINATION_MODE=page`:
+
+```json
+{
+    "data": [ ... ],
+    "meta": {
+        "total": 42,
+        "count": 10,
+        "page": 1,
+        "pageSize": 10,
+        "totalPages": 5,
+        "hasNextPage": true
     }
 }
 ```
@@ -292,7 +332,7 @@ GET /api/v1/users?sortBy=profile.rating&sortOrder=desc
 
 ### Default Sort
 
-When `sortBy` is not specified, records are sorted by the primary key in ascending order. For composite primary keys, the first field is used.
+When `sortBy` is not specified, records are sorted by `id` in ascending order.
 
 ### Validation
 
@@ -304,33 +344,36 @@ When `sortBy` is not specified, records are sorted by the primary key in ascendi
 
 ## Pagination
 
+### Offset-Based (default)
+
 ```
 GET /api/v1/users?limit=10&offset=0     # Page 1
 GET /api/v1/users?limit=10&offset=10    # Page 2
 GET /api/v1/users?limit=10&offset=20    # Page 3
 ```
 
+### Page-Based
+
+When `PAGINATION_MODE=page`:
+
+```
+GET /api/v1/users?page=1&pageSize=10    # Page 1
+GET /api/v1/users?page=2&pageSize=10    # Page 2
+```
+
 ### Limits
 
-- Default `limit`: 25
+- Default `limit`/`pageSize`: 25
 - Maximum `limit`: `API_RESULT_LIMIT` env var (default: 500)
 - Values exceeding the max are clamped silently
 - `offset` must be a non-negative integer
 
-### Response Meta
+### Total Count
 
-The response `meta` object includes pagination info:
+By default, the `total` count is **not** included in list responses (for performance). Pass `totalResults=true` to include it:
 
-```json
-{
-    "meta": {
-        "total": 150,
-        "count": 10,
-        "limit": 10,
-        "offset": 20,
-        "hasMore": true
-    }
-}
+```
+GET /api/v1/users?totalResults=true
 ```
 
 ---
@@ -345,7 +388,7 @@ Use tilde (`~`) to separate composite key values:
 
 ```
 GET /api/v1/enrollments/student123~course456
-PATH /api/v1/enrollments/student123~course456
+PATCH /api/v1/enrollments/student123~course456
 DELETE /api/v1/enrollments/student123~course456
 ```
 
@@ -359,7 +402,7 @@ Composite key values from the URL are automatically coerced to the correct type 
 
 ## Error Handling
 
-Query errors return structured, translated error responses:
+All routes use `reply.handleError(error)` which maps Prisma errors to HTTP responses via `QueryBuilder.errorHandler()`:
 
 | Scenario | Status | Message Key |
 |----------|--------|-------------|
@@ -380,7 +423,7 @@ All Prisma errors are caught and mapped to appropriate HTTP status codes (P2000-
 
 1. **Use `fields` for mobile/bandwidth-sensitive clients** - Reduces payload dramatically for models with many columns
 2. **Avoid `include=ALL` in production** - Be explicit about which relations you need to avoid over-fetching
-3. **Use `limit` + `offset` pagination** - Don't fetch all records at once; the 500-record hard cap exists for a reason
+3. **Use `totalResults=true` only when needed** - The count query adds overhead; skip it for infinite scroll UIs
 4. **Combine filters** - `q=status=active,createdAt=after:2024-01-01` is more efficient than making two queries
 5. **Filter on indexed columns** - Rapidd passes filters directly to Prisma/database; indexes matter for performance
 6. **Prefer `between:` for date ranges** - More readable and generates optimal Prisma queries
