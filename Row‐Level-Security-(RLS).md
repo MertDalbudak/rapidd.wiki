@@ -306,7 +306,7 @@ Both RLS and ACL control data access. They serve different purposes and can be u
 | Feature | ACL | RLS |
 |---------|-----|-----|
 | Enforcement | Application level | Database level |
-| Bypass risk | Application misconfiguration can bypass | Cannot be bypassed |
+| Bypass risk | Application bugs can bypass | Cannot be bypassed |
 | Performance | Adds `WHERE` clauses via Prisma | Native database optimization |
 | Complexity | TypeScript functions | SQL policies |
 | Supported databases | All | PostgreSQL only |
