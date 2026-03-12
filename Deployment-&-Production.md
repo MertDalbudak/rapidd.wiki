@@ -169,7 +169,7 @@ Rapidd automatically sets security headers in production:
 ## CORS
 
 ### Development
-All origins allowed (`origin: *`).
+All origins allowed (`origin: true`).
 
 ### Production
 Strict origin checking based on `ALLOWED_ORIGINS`:
@@ -229,19 +229,33 @@ For Docker, the Node process receives `SIGTERM` on container stop. Fastify handl
 
 ## Logging
 
-### Development
-Fastify's built-in Pino logger is enabled with standard log levels.
+Rapidd uses a custom `Logger` class that writes to both the console and log files.
 
-### Production
-Same logger with JSON output (Pino's default). Pipe to a log aggregator:
+### Console Output
+Enabled in all environments except `test` (where it is suppressed to keep test output clean).
 
-```bash
-node dist/main.js | pino-pretty          # Pretty print for debugging
-node dist/main.js | pino-elasticsearch   # Send to Elasticsearch
-```
+### File Output
+Logs are written to two files:
+- `logs/app.log` — All log messages
+- `logs/error.log` — Error-level messages only
 
-### Test
-Logger is disabled to keep test output clean.
+### Log Levels (`LOG_LEVEL`)
+
+| Level | Description |
+|-------|-------------|
+| `essential` | Minimal output (default) |
+| `fine` | Adds JSON data to log entries |
+| `finest` | Pretty-printed JSON for maximum detail |
+
+### Request Logging
+
+Each request is automatically logged with the following information:
+- HTTP method and URL
+- Response status code and response time
+- Client IP address
+- Authenticated user (if applicable)
+- Request headers and body
+- Response body
 
 ### Prisma Logging
 
@@ -294,7 +308,7 @@ PUBLIC_STATIC=/app/assets
 ## Production Checklist
 
 ### Security
-- [ ] `JWT_SECRET` and `JWT_REFRESH_SECRET` are set (not auto-generated)
+- [ ] `JWT_SECRET` and `JWT_REFRESH_SECRET` are set (server won't start without them)
 - [ ] `COOKIE_SECRET` is set (if using cookie auth)
 - [ ] `ALLOWED_ORIGINS` is set (not allowing all origins)
 - [ ] `NODE_ENV=production`
