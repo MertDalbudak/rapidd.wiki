@@ -44,11 +44,33 @@ your-project/
   prisma/
     schema.prisma          # Your database schema (source of truth)
   src/
-    config/acl.ts          # Access control rules
-    middleware/model.ts     # Before/after CRUD hooks
+    config/
+      acl.ts               # Access control rules
+      middleware.ts         # Before/after CRUD hooks
+      rls.ts               # Row-level security context
+    models/                # Generated model subclasses
     orm/
       Model.ts             # Base model with ACL + middleware
       QueryBuilder.ts      # REST -> Prisma query translation
+    plugins/
+      auth.ts              # Authentication plugin
+      language.ts          # Language resolution plugin
+      rateLimit.ts         # Rate limiting plugin
+      request.ts           # Request decorators (model, parseListQuery)
+      response.ts          # Reply decorators (sendList, sendError, handleError, sendResponse)
+      rls.ts               # RLS context plugin
+      security.ts          # Security headers plugin
+      upload.ts            # File upload plugin
+    core/
+      env.ts               # Environment variable management
+      errors.ts            # Error classes (ErrorResponse, ErrorBasicResponse)
+      i18n.ts              # LanguageDict translation system
+      prisma.ts            # Prisma client setup, RLS, adapters
+      dmmf.ts              # Schema introspection
+    services/
+      ApiClient.ts         # HTTP client for external APIs
+      Mailer.ts            # SMTP email with templates
+    app.ts                 # Fastify app factory (plugin registration)
   routes/
     api/v1/                # Auto-generated REST routes
   locales/                 # Translation JSON files
@@ -57,5 +79,7 @@ your-project/
     layouts/               # Email layout wrappers
   config/
     app.json               # Services, emails, languages
+    rate-limit.json        # Per-path rate limit config
   .env                     # Environment configuration
+  main.ts                  # Entry point
 ```
