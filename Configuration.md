@@ -19,7 +19,7 @@ Rapidd is configured through environment variables (`.env`) and `config/app.json
 | `NODE_ENV` | `development` | `development`, `production`, or `test` |
 | `HOST` | `0.0.0.0` | Server bind address |
 | `PORT` | `3000` | Server port |
-| `ALLOWED_ORIGINS` | (none) | Comma-separated list of allowed CORS origins. In development, all origins are allowed |
+| `ALLOWED_ORIGINS` | (none) | Comma-separated list of allowed CORS origins. In development, all origins are allowed (`origin: true`) |
 | `COOKIE_SECRET` | (none) | Secret for signed cookies. Required when using cookie auth strategy |
 | `TRUST_PROXY` | `true` in production | Enable `X-Forwarded-For` header parsing |
 
@@ -36,7 +36,7 @@ All auth settings are auto-configured when a user table is detected. Override on
 | `AUTH_SALT_ROUNDS` | `10` | bcrypt salt rounds for password hashing |
 | `AUTH_ACCESS_TOKEN_EXPIRY` | `1d` | Access token lifetime (e.g., `1h`, `7d`, `30m`) |
 | `AUTH_REFRESH_TOKEN_EXPIRY` | `7d` | Refresh token lifetime |
-| `DB_USER_TABLE` | auto-detected | Override the user model name (e.g., `accounts`) |
+| `DB_USER_TABLE` | `users` (auto-detected) | Override the user model name (e.g., `accounts`) |
 | `DB_USER_PASSWORD_FIELD` | auto-detected | Override the password field name (e.g., `hash`) |
 | `DB_USER_IDENTIFIER_FIELDS` | auto-detected | Comma-separated login identifier fields (e.g., `email,username`) |
 | `AUTH_STRATEGIES` | `bearer` | Comma-separated auth strategies: `bearer`, `basic`, `cookie`, `header` |
@@ -50,6 +50,7 @@ All auth settings are auto-configured when a user table is detected. Override on
 | `API_RESULT_LIMIT` | `500` | Maximum records returned per query (hard cap) |
 | `REQUEST_TIMEOUT` | `10000` | Default timeout in ms for ApiClient requests |
 | `API_MAX_RETRIES` | `2` | Default retry count for ApiClient requests |
+| `PAGINATION_MODE` | `offset` | Pagination style: `offset` (limit/offset) or `page` (page/pageSize) |
 
 ### Rate Limiting
 
@@ -79,6 +80,13 @@ Redis is optional. When `REDIS_HOST` is not set, rate limiting and sessions fall
 | `RLS_NAMESPACE` | `app` | Namespace prefix for SQL session variables |
 
 RLS variables are configured in `src/config/rls.ts` — not via environment variables. See [Row-Level Security](Row‐Level-Security-(RLS)) for details.
+
+### Logging
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOG_LEVEL` | `essential` | Logging verbosity: `essential`, `fine`, or `finest` |
+| `LOG_DIR` | `logs` | Directory for log files |
 
 ## config/app.json
 
@@ -167,12 +175,28 @@ Rapidd uses `process.cwd()` as the project root. The following paths are derived
 
 | Path | Default | Override |
 |------|---------|----------|
-| Routes | `dist/routes/` | `ROUTES_PATH` env var or `buildApp({ routesPath })` |
+| Routes | `routes/` (dev) or `dist/routes/` (prod) | `ROUTES_PATH` env var or `buildApp({ routesPath })` |
 | Locales | `locales/` | `STRINGS_PATH` env var |
 | Public/Static | `public/static/` | `PUBLIC_PATH` / `PUBLIC_STATIC` env vars |
 | Email templates | `templates/email/` | Hardcoded |
 | Email layouts | `templates/layouts/` | Hardcoded |
 | Config file | `config/app.json` | Hardcoded |
+
+## Plugin Registration Order
+
+Rapidd registers Fastify plugins in this order:
+
+1. **Body parsing** (`@fastify/formbody`)
+2. **Static files** (`@fastify/static`) — only if `public/static/` exists
+3. **Cookies** (`@fastify/cookie`) — signed, httpOnly, secure in production, sameSite: strict
+4. **CORS** (`@fastify/cors`) — strict origin checking in production, `origin: true` in development
+5. **Security headers** — X-Content-Type-Options, CSP, Referrer-Policy, etc.
+6. **Language resolution** — resolves `request.language` from cookies/headers
+7. **Request utilities** — decorates `request.model` and `request.parseListQuery()`
+8. **Response utilities** — decorates `reply.sendList()`, `reply.sendError()`, `reply.handleError()`, `reply.sendResponse()`, and `request.getTranslation()`
+9. **Authentication** — JWT validation, session management, auth routes
+10. **RLS context** — sets row-level security variables per-request
+11. **Rate limiting** (optional) — Redis-backed with memory fallback
 
 ## TypeScript Configuration
 
