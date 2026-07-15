@@ -30,13 +30,12 @@ For models with parent-child relationships (e.g., `course` has many `teacher`):
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `q` | string | (none) | Filter expression |
+| `q` | string | (none) | Filter expression (also accepted as `filter=`) |
 | `include` | string | (none) | Relations to include |
 | `fields` | string | (none) | Select specific fields |
 | `limit` | number | `25` | Records per page (max: `API_RESULT_LIMIT`, default 500) |
 | `offset` | number | `0` | Number of records to skip |
-| `sortBy` | string | `id` | Field to sort by |
-| `sortOrder` | string | `asc` | Sort direction: `asc` or `desc` |
+| `sort` | string | (none) | Sort as `field:order`, e.g. `sort=name:desc` (order defaults to `asc`) |
 | `totalResults` | string | (none) | Set to `true` to include total count in response |
 
 When `PAGINATION_MODE=page`, additional parameters are available:
@@ -104,11 +103,15 @@ When `PAGINATION_MODE=page`:
 ```json
 {
     "status_code": 400,
-    "message": "Invalid filter field: nonexistent"
+    "message": "Invalid filter field: nonexistent",
+    "key": "invalid_filter_field",
+    "data": { "field": "nonexistent", "modelName": "users" }
 }
 ```
 
-Error messages are automatically translated based on the request's `Accept-Language` header.
+- `message` is localized from the request's `Accept-Language` header.
+- `key` is a stable machine-readable identifier — switch on it in clients instead of parsing the localized `message`.
+- `data` holds the interpolation values used to build the message (field names, limits, hints). Absent when there are none.
 
 ---
 
@@ -169,9 +172,13 @@ q=status=[active,pending]
 q=id=[1,2,3]
 ```
 
-Translates to Prisma `{ in: [...] }`.
+Translates to Prisma `{ in: [...] }`. Array elements must be scalar values; array
+length is capped at `MAX_FILTER_ARRAY_LENGTH` (default 1000).
 
-When array items contain `%` wildcards, it becomes an OR of LIKE conditions.
+When array items contain `%` wildcards, the field becomes its own OR group of `contains`
+conditions. Each field's wildcard array is grouped independently, so
+`q=name=[%a%,%b%],title=[%c%,%d%]` means **(name~a OR name~b) AND (title~c OR title~d)**
+— not one flat OR across all four.
 
 ### Null Checks
 
@@ -203,9 +210,18 @@ q=posts.comments.author.name=Alice   # Deep nested filtering
 
 For list relations (one-to-many), this generates Prisma `{ some: { ... } }`.
 
-### Combining Filters
+### ACL and Filtering
 
-Multiple filters are AND-combined:
+Fields hidden from the user by ACL `getOmitFields` **cannot be filtered or sorted on**
+— otherwise a client could infer a restricted value by probing (e.g.
+`q=salary=gt:100000`). Such conditions return `403 field_not_filterable`. The
+`application` role bypasses this check. Additionally, the user's filter is always
+AND-combined with the model's ACL access filter, so a filter can only narrow results
+within the user's permitted scope — never widen it.
+
+### Combining Filters (implicit AND)
+
+Multiple comma-separated conditions are AND-combined:
 
 ```
 q=age=gt:18,status=active,name=%John%
@@ -219,6 +235,59 @@ Translates to:
     "name": { "contains": "John" }
 }
 ```
+
+### Boolean Groups (`OR(...)` / `AND(...)`)
+
+For explicit boolean logic beyond implicit AND, wrap conditions in `OR(...)` or
+`AND(...)` groups. Groups are **nestable**, the operator keyword is
+**case-insensitive** (`OR`, `or`, `And`, …), and each leaf is an ordinary condition —
+so every operator above (wildcards, numeric/date operators, `not:`, `#NULL`, arrays,
+relation paths) works inside a group.
+
+```
+q=OR(status=active,status=pending)
+q=AND(age=gte:18,OR(status=active,role=admin))
+```
+
+`OR(status=active,status=pending)` translates to:
+```json
+{ "OR": [ { "status": { "equals": "active" } }, { "status": { "equals": "pending" } } ] }
+```
+
+Groups nest to any depth. This request:
+
+```
+q=OR(AND(OR(name=%max%,school.name=%Realschule%),status=not:inactive),OR(status=active,name=%erika%))
+```
+
+means **((name~max OR school.name~Realschule) AND status≠inactive) OR (status=active OR name~erika)** and translates to:
+
+```json
+{
+  "OR": [
+    {
+      "AND": [
+        { "OR": [ { "name": { "contains": "max" } }, { "school": { "name": { "contains": "Realschule" } } } ] },
+        { "status": { "not": { "equals": "inactive" } } }
+      ]
+    },
+    { "OR": [ { "status": { "equals": "active" } }, { "name": { "contains": "erika" } } ] }
+  ]
+}
+```
+
+**Notes**
+
+- A top-level list may mix bare conditions and groups; they combine with AND.
+  `q=status=active,OR(role=admin,role=editor)` → `AND: [ {status}, {OR:[...]} ]`.
+- Commas inside `[...]` arrays and nested groups are not treated as separators —
+  `q=OR(id=[1,2,3],name=%x%)` keeps the array intact.
+- Detection is by the leading `OR(` / `AND(` token, so a field value that merely
+  contains those characters (`q=status=ORDER`) stays a plain condition.
+- **Limits** (all return `400`): group nesting depth ≤ 10, total leaf conditions ≤
+  `MAX_FILTER_CONDITIONS` (100), array length ≤ `MAX_FILTER_ARRAY_LENGTH` (1000).
+  Empty groups (`OR()`) and unbalanced parentheses are rejected.
+- Array elements must be scalars — structured JSON like `[{"gt":5}]` is rejected.
 
 ---
 
@@ -317,28 +386,40 @@ When `fields` is specified, Rapidd switches from `include` + `omit` mode to `sel
 
 ### Basic Sort
 
+Sort with a single `sort=field:order` parameter. The order is optional and defaults to `asc`.
+
 ```
-GET /api/v1/users?sortBy=name&sortOrder=asc
-GET /api/v1/users?sortBy=createdAt&sortOrder=desc
+GET /api/v1/users?sort=name          # name ascending
+GET /api/v1/users?sort=createdAt:desc
 ```
 
 ### Nested Sort
 
-Sort by a related model's field using dot notation:
+Sort by a related (to-one) model's field using dot notation:
 
 ```
-GET /api/v1/users?sortBy=profile.rating&sortOrder=desc
+GET /api/v1/users?sort=profile.rating:desc
 ```
 
-### Default Sort
+To-many relations can only be sorted by their count with `_count`:
 
-When `sortBy` is not specified, records are sorted by `id` in ascending order.
+```
+GET /api/v1/users?sort=posts._count:desc
+```
+
+### No Default Sort
+
+When `sort` is not provided, **no ordering is applied** and the database decides row
+order. Pass an explicit `sort` (e.g. `sort=id`) when you need a stable order.
 
 ### Validation
 
-- `sortBy` must be a valid field on the model (or a dot-notation path to a related field)
-- `sortOrder` must be `asc` or `desc`
+- The field must be a valid scalar on the model (or a dot-notation path to a related scalar)
+- The order must be `asc` or `desc`
+- Fields hidden from the user by ACL `getOmitFields` cannot be sorted on (returns `403`)
 - Invalid values return a 400 error with a translated message
+
+> The legacy `sortBy` / `sortOrder` parameters are no longer accepted.
 
 ---
 
@@ -402,15 +483,26 @@ Composite key values from the URL are automatically coerced to the correct type 
 
 ## Error Handling
 
-All routes use `reply.handleError(error)` which maps Prisma errors to HTTP responses via `QueryBuilder.errorHandler()`:
+Errors are handled centrally: thrown `ErrorResponse`s and Prisma errors are mapped to
+HTTP responses (with the `status_code` / `message` / `key` / `data` shape shown above)
+by the framework's global error handler — generated routes don't need `try/catch`.
 
 | Scenario | Status | Message Key |
 |----------|--------|-------------|
 | Invalid filter field | 400 | `invalid_filter_field` |
+| Filtering/sorting a restricted field | 403 | `field_not_filterable` |
+| Filtering a relation by scalar (no FK) | 400 | `cannot_filter_relation_directly` |
 | Invalid relation name | 400 | `relation_not_exist` |
 | Invalid sort field | 400 | `invalid_sort_field` |
+| Invalid filter value for the field type | 400 | `invalid_filter_value` |
 | Invalid date format | 400 | `invalid_date_format` |
 | `between:` with < 2 values | 400 | `between_requires_two_values` |
+| Empty boolean group `OR()` | 400 | `empty_filter_group` |
+| Unbalanced parentheses/brackets | 400 | `unbalanced_filter_group` |
+| Boolean groups nested too deep | 400 | `filter_group_too_deep` |
+| Too many filter conditions | 400 | `too_many_filter_conditions` |
+| Filter relation path too deep | 400 | `filter_path_too_deep` |
+| Filter array too large | 400 | `filter_array_too_large` |
 | Record not found | 404 | `record_not_found` |
 | No permission | 403 | `no_permission` |
 | Unique constraint violated | 409 | Dynamic (shows duplicate fields) |
@@ -427,3 +519,5 @@ All Prisma errors are caught and mapped to appropriate HTTP status codes (P2000-
 4. **Combine filters** - `q=status=active,createdAt=after:2024-01-01` is more efficient than making two queries
 5. **Filter on indexed columns** - Rapidd passes filters directly to Prisma/database; indexes matter for performance
 6. **Prefer `between:` for date ranges** - More readable and generates optimal Prisma queries
+7. **Reach for `OR(...)`/`AND(...)` only when implicit AND isn't enough** - Comma-separated conditions cover most cases; boolean groups are for genuine OR logic and mixed precedence
+8. **Keep boolean groups shallow on large tables** - Deeply nested OR across relations can produce slow query plans; the depth (10) and condition (100) caps bound the worst case, and can be lowered via `MAX_FILTER_CONDITIONS`
