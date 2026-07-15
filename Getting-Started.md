@@ -10,10 +10,19 @@ This guide walks you through setting up a new Rapidd project from an existing da
 
 ## Installation
 
+Rapidd scaffolds its framework code **into your project** (it is a template, not an
+installed library): the base classes (`src/orm`, `src/core`, `src/plugins`, `src/app.ts`, …)
+live in your repo, and the build tool generates your models, routes, and config alongside
+them. Create a project with:
+
 ```bash
-npm install rapidd
-npm install -D @rapidd/build prisma typescript tsx
+mkdir my-project && cd my-project
+npx @rapidd/core create-project && npm install
 ```
+
+> Why scaffolded and not `npm install @rapidd/core`? Generated models import the base
+> `Model` relatively (`../orm/Model`) and `main.ts` imports `./src/app`, so the framework
+> source must live in your project. `create-project` copies it in; commit the result.
 
 ## Setup
 
@@ -31,6 +40,10 @@ For MySQL/MariaDB:
 DATABASE_URL="mysql://user:password@localhost:3306/mydb"
 ```
 
+> **Prisma 7 note:** the connection URL lives in `prisma.config.ts` (already wired to
+> `env("DATABASE_URL")`), and the `datasource` block in `prisma/schema.prisma` has only a
+> `provider` — no `url` line. `prisma db pull` produces the correct format automatically.
+
 ### 2. Pull your database schema
 
 ```bash
@@ -38,6 +51,9 @@ npx prisma db pull
 ```
 
 This generates `prisma/schema.prisma` from your existing database. Rapidd reads this schema to understand your models, relationships, and field types.
+
+> Starting from an empty database instead? Write your `prisma/schema.prisma` by hand and
+> run `npx prisma db push` to create the tables, then continue below.
 
 ### 3. Generate the Prisma client
 
@@ -203,7 +219,32 @@ Rapidd generates three types of route files:
 
 **Sub-routes** (e.g., `routes/api/v1/course/_teacher.ts`) - CRUD for a child model scoped to a parent via `/:id/teacher/`. Files prefixed with `_` are loaded as sub-routes by the parent's index file.
 
-All generated routes use the `request.model` decorator to set the model instance in the `preHandler` hook, and `request.parseListQuery()` for query parsing. Error handling uses `reply.handleError(error)`.
+All generated routes set the model instance on `request.model` in the `preHandler` hook
+(with `strictWrites: true`) and use `request.parseListQuery()` for query parsing. Handlers
+don't need `try/catch` — thrown errors propagate to the framework's global error handler,
+which translates them and maps Prisma errors to HTTP responses.
+
+## Using Models outside an HTTP request
+
+Inside a route the framework has already loaded the Prisma DMMF. In a **standalone script**
+(seed, cron, one-off), await it before the first model call, and disconnect at the end:
+
+```typescript
+import 'dotenv/config';
+import { initializeDMMF, disconnectAll } from './src/core/prisma';
+import { createSystemUser } from './src/core/user';
+import { Users } from './src/models/Users';
+
+await initializeDMMF();                 // required before any model op in a script
+const admin = { user: createSystemUser() };  // bypasses ACL for trusted internal work
+await new Users(admin).create({ /* ... */ });
+await disconnectAll();
+```
+
+Notes for direct Model use: `Decimal` columns come back as Prisma `Decimal` objects (use
+`Number(x)` / `String(x)`; they JSON-serialize to number strings at the HTTP edge);
+`Model.count("status=active")` takes the filter string directly (not wrapped as `{ q }`);
+and `getMany` defaults `totalResults: true` (pass `false` for the `hasMore` cursor shape).
 
 ## Next Steps
 
