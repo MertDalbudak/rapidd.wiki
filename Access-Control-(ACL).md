@@ -21,15 +21,16 @@ export default acl;
 
 ## ACL Methods
 
-Each model can define up to five ACL methods:
+Each model can define up to six ACL methods:
 
 | Method | Controls | When Called |
 |--------|----------|------------|
-| `getAccessFilter` | Read access (GET, list) | Every `get()` and `getMany()` call |
-| `canCreate` | Create permission | Every `create()` call |
-| `getUpdateFilter` | Update permission + scope | Every `update()` call |
+| `getAccessFilter` | Read access (GET, list, count) | Every `get()`, `getMany()`, `count()` call |
+| `canCreate` | Create permission | Every `create()` (and per-item for nested/upsert creates) |
+| `getUpdateFilter` | Update permission + scope | Every `update()` / `upsert()` call |
 | `getDeleteFilter` | Delete permission + scope | Every `delete()` call |
-| `getOmitFields` | Fields hidden from response | Every response (including relations) |
+| `getOmitFields` | Fields hidden from responses **and** from filtering/sorting | Every response (including relations) |
+| `getWritableFields` | Whitelist of fields a user may write | Every `create()` / `update()` — see below |
 
 All methods receive the current `RapiddUser` object:
 
@@ -95,7 +96,8 @@ const acl: AclConfig = {
 
 ### How the Filter is Applied
 
-The filter is merged into the Prisma `where` clause:
+The user's filter and the ACL filter are combined with `AND` so neither can overwrite
+the other — a user filter can only **narrow** results within the ACL scope, never widen it:
 
 ```typescript
 // User query: GET /api/v1/orders?q=status=active
@@ -103,11 +105,15 @@ The filter is merged into the Prisma `where` clause:
 // Resulting Prisma query:
 prisma.orders.findMany({
     where: {
-        status: { equals: 'active' },  // From user's filter
-        userId: 5                       // From ACL
+        AND: [
+            { status: { equals: 'active' } }, // From user's filter
+            { userId: 5 }                      // From ACL
+        ]
     }
 });
 ```
+
+(When only one side is present, it is used directly without the `AND` wrapper.)
 
 ### 404 vs 403 Distinction
 
@@ -255,28 +261,137 @@ const acl: AclConfig = {
 };
 ```
 
-### Three Levels of Enforcement
+### Levels of Enforcement
 
-`getOmitFields` is enforced at three levels:
+`getOmitFields` is enforced everywhere a field could leak:
 
 1. **Direct queries** - Fields are added to Prisma's `omit` clause
-2. **Relation includes** - When the model is loaded as a relation, omit fields are applied
+2. **Relation includes** - When the model is loaded as a relation (at any depth), omit fields are applied
 3. **Field selection** - Even when using `?fields=`, omitted fields are excluded from the `select` clause
+4. **Filtering & sorting** - `q=salary=gt:100000` or `sort=salary` on a hidden field returns
+   `403 field_not_filterable`, so a client can't infer a hidden value by probing
 
-This means a user can never access omitted fields, even by explicitly requesting them via `fields=password`.
+This means a user can never read an omitted field — or its ordering/existence — even by
+explicitly requesting, filtering, or sorting on it. System users bypass these checks.
 
-## The Application Role
+Create, update, and upsert **responses** also apply the omit clause, so a write never
+echoes a hidden field back (e.g. creating a user does not return the stored password).
 
-The user object `{ id: 'system', role: 'application' }` is used for system-level operations. This role bypasses all ACL checks:
+### Omit and writes (write-only fields)
 
-- `getAccessFilter` is not applied
+Omitted fields are also stripped from **write** payloads (create/update), so a user can't
+set a field they can't see — **except write-only fields**: a field the schema requires with
+no default (the archetype is `password` — hidden on read, mandatory on write) is kept, since
+stripping it would make the record impossible to create. So the common pattern just works:
+
+```typescript
+users: {
+    getOmitFields: () => ['password'],   // hidden on read; still writable on create (required, no default)
+}
+```
+
+To block an *optional* field from writes while showing it on read, use `getWritableFields`
+(a whitelist) rather than `getOmitFields`.
+
+## getWritableFields
+
+Controls **which fields** a user may write in `create()` / `update()` payloads (field-level
+write control, complementing `getOmitFields` which is read-level).
+
+### Return Values
+
+| Return | Effect |
+|--------|--------|
+| `null` | No restriction — any field may be written (subject to `getOmitFields`) |
+| `[ ... ]` (array) | Whitelist — only these fields may be written |
+
+### Two Enforcement Modes
+
+The behavior depends on how the model was constructed:
+
+- **REST edge (`strictWrites: true`)** — a payload containing a non-writable field is
+  **rejected** with `403 fields_not_writable`, listing the offending fields. Generated routes
+  construct models with `strictWrites: true`, so API clients get a hard error.
+- **Internal calls (default)** — non-writable fields are **silently stripped** so your own
+  backend logic can still set protected fields without tripping over the whitelist.
+
+```typescript
+const acl: AclConfig = {
+    model: {
+        users: {
+            getWritableFields: (user) => {
+                if (user.role === 'admin') return null;      // admins write anything
+                return ['name', 'email', 'avatar'];          // users only these
+            },
+        },
+    },
+};
+```
+
+A request like `PATCH /api/v1/users/1` with `{ "name": "X", "role": "admin" }` from a
+non-admin returns `403 fields_not_writable` with `data.fields = ["role"]`. The whitelist
+also applies to nested relation write payloads, and identifier fields (PKs/FKs used to
+address records) are always allowed. The `application` role bypasses the whitelist.
+
+> Because internal code strips rather than rejects, enforce field-level rules that must
+> block clients at the REST edge (which `strictWrites` handles automatically for generated routes).
+
+## The System User
+
+Some operations need to run with full privileges (internal jobs, seeding, trusted
+server-side logic). Rapidd represents this with a **system user** that bypasses all ACL
+checks:
+
+- `getAccessFilter`, `getUpdateFilter`, `getDeleteFilter` are not applied
 - `canCreate` always returns `true`
-- `getUpdateFilter` is not applied
-- `getDeleteFilter` is not applied
+- `getWritableFields` / omit-based filter & sort restrictions are not applied
 
-This is the default user when no authentication is provided, used by internal system operations and middleware.
+Create one with `createSystemUser()`:
 
-> **Important:** If you want to enforce ACL for unauthenticated API requests, you should require authentication on your routes and not rely on the default application role.
+```typescript
+import { createSystemUser } from '@rapidd/core';
+
+// Identity-less: id and role both default to null (no fabricated values).
+const model = new Users({ user: createSystemUser() });
+// Override only for auditing/logging:
+const auditing = new Users({ user: createSystemUser({ id: 1, role: 'cron' }) });
+```
+
+Constructing a model with no `user` at all yields the same system user, so internal calls
+are simply `new Users()`.
+
+The bypass is keyed off an internal, **non-forgeable symbol marker** — not a role string.
+A request body or auth token can never set it, so a client cannot escalate to a system
+user by controlling their `role`. (Earlier versions used `role === 'application'`, which
+was both a magic value that might not exist in your schema and forgeable — that convention
+has been removed.)
+
+### The Default User
+
+When a `Model` is constructed **without** a `user`, the acting identity is resolved in
+order:
+
+1. the explicit `options.user`, else
+2. the app's configured default user from `src/config/user.ts` (optional), else
+3. the framework **system user** (bypasses ACL).
+
+Define a default in `src/config/user.ts` when unauthenticated/internal calls should act
+as a concrete identity with **your** schema's id type and a valid role:
+
+```typescript
+// src/config/user.ts
+import type { RapiddUser } from '../types';
+
+// A real identity — goes through ACL as this user:
+const defaultUser: RapiddUser | null = { id: 1, role: 'guest' };
+
+// Or return null to fall back to the ACL-bypassing system user (the default).
+export default defaultUser;
+```
+
+> **Important:** The fallback default (system user) bypasses ACL. If unauthenticated API
+> requests must be restricted, require authentication on your routes (generated routes
+> already reject requests without a user), or configure a non-privileged default user.
 
 ## Complete Example
 
@@ -361,7 +476,11 @@ prisma.users.findMany({
 });
 ```
 
-ACL filters on relations only apply to **list relations** (one-to-many). For single relations (one-to-one, many-to-one), Prisma doesn't support `where` on includes.
+ACL access filters on relations apply to **list relations** (one-to-many) and to
+**optional to-one relations** (Prisma returns `null` when the filter doesn't match).
+For **required** to-one relations Prisma can't filter the include, so a row-level access
+filter can't be enforced there — only `getOmitFields` applies (a one-time warning is logged
+so the gap is visible). Enforce required-to-one row rules via the parent's access filter or middleware.
 
 If ACL returns `false` for a related model, that relation is silently excluded from the include.
 
@@ -388,9 +507,8 @@ See [Row-Level Security](Row‐Level-Security-(RLS)) for details on setting up R
 
 ## Limitations
 
-- **No field-level write control** - ACL controls which records can be written, but not which fields. Use middleware to restrict specific field updates
-- **No row-level read filtering within select** - `getAccessFilter` adds a `where` clause, but can't control which rows of a sub-relation appear. Use RLS for that (PostgreSQL only)
-- **Static at load time** - ACL config is loaded once when the server starts. Changes require a restart
+- **Required to-one relation includes** - Row-level access filters can't be enforced on required to-one includes (a Prisma limitation); `getOmitFields` still applies. See "ACL on Relations" above
+- **Static at load time** - ACL config is loaded once when the server starts. Changes require a restart. If the config fails to load, ACL fails open (empty config = no restrictions) and logs an error — verify it loads in your environment
 
 ## Best Practices
 
