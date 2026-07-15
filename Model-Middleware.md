@@ -77,8 +77,8 @@ interface MiddlewareContext {
     include?: string | Record<string, unknown>; // Relations to include
     take?: number;                    // Pagination limit
     skip_offset?: number;             // Pagination offset
-    sortBy?: string;                  // Sort field
-    sortOrder?: string;               // Sort direction
+    sortBy?: string | null;           // Sort field (null = no ordering; there is no default sort)
+    sortOrder?: string | null;        // Sort direction ('asc' | 'desc')
     options?: Record<string, unknown>; // Prisma options
     fields?: string | null;           // Field selection
     unique_key?: string | string[];   // Upsert key
