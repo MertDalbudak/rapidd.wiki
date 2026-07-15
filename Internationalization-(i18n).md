@@ -102,10 +102,16 @@ import { ErrorResponse } from '@rapidd/core';
 throw new ErrorResponse(400, 'missing_required_field', { field: 'email' });
 ```
 
-The response will be translated based on the request's language:
+The response is translated based on the request's language and also carries a
+machine-readable `key` (the untranslated identifier) and the interpolation `data`:
 
-English: `{ "status_code": 400, "message": "Missing required field" }`
-German: `{ "status_code": 400, "message": "Pflichtfeld fehlt" }`
+English: `{ "status_code": 400, "message": "Missing required field", "key": "missing_required_field", "data": { "field": "email" } }`
+German: `{ "status_code": 400, "message": "Pflichtfeld fehlt", "key": "missing_required_field", "data": { "field": "email" } }`
+
+Clients should switch on `key` rather than parsing the localized `message`. If a key is
+missing from the requested language, Rapidd falls back to the default language for that
+key (and logs a warning in non-production); if it's missing everywhere, the raw key is
+returned as the message.
 
 ### Reply Helpers
 
