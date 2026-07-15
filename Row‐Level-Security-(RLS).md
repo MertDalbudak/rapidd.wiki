@@ -30,7 +30,8 @@ Request → Auth Plugin (sets request.user) → RLS Plugin (calls rlsContext(req
     → Stores variables in AsyncLocalStorage
     → Model query → Prisma $allOperations extension
         → Wraps in transaction
-        → SET LOCAL app.variable_name = 'value'  (for each variable)
+        → Sets all variables in ONE statement (PostgreSQL: SELECT set_config(...),
+          which is equivalent to SET LOCAL; MySQL: a single multi-assignment SET)
         → Execute actual query (RLS policies apply)
 ```
 
