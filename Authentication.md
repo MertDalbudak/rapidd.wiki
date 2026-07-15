@@ -138,7 +138,13 @@ Token is read from a signed HTTP-only cookie. The cookie is set automatically on
 AUTH_STRATEGIES=bearer,cookie
 AUTH_COOKIE_NAME=token
 COOKIE_SECRET=your-cookie-secret
+# Auth-cookie SameSite policy: strict (default) | lax | none
+AUTH_COOKIE_SAME_SITE=lax
 ```
+
+Auth cookies have their own `AUTH_COOKIE_SAME_SITE` (default `strict`); the framework's
+other signed cookies use `COOKIE_SAME_SITE`. Use `lax` if your login flow involves
+cross-site top-level navigation (e.g. OAuth redirects).
 
 ### Custom Header
 
