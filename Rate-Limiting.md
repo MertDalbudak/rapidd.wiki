@@ -99,8 +99,8 @@ X-RateLimit-Reset: 1700001234567
 When a client exceeds the limit:
 
 - **Status:** `429 Too Many Requests`
-- **Body:** `{ "status_code": 429, "message": "Rate limit exceeded" }`
-- The message is translated based on the request's `Accept-Language` header
+- **Body:** `{ "status_code": 429, "message": "Rate limit exceeded", "key": "rate_limit_exceeded" }`
+- The message is translated based on the request's `Accept-Language` header; `key` is the stable machine-readable identifier
 
 ## Redis Implementation
 
