@@ -21,6 +21,7 @@ Rapidd is configured through environment variables (`.env`) and `config/app.json
 | `PORT` | `3000` | Server port |
 | `ALLOWED_ORIGINS` | (none) | Comma-separated list of allowed CORS origins. In development, all origins are allowed (`origin: true`) |
 | `COOKIE_SECRET` | (none) | Secret for signed cookies. Required when using cookie auth strategy |
+| `COOKIE_SAME_SITE` | `strict` | SameSite policy for cookies: `strict`, `lax`, or `none` (`none` requires HTTPS). Auth cookies use `AUTH_COOKIE_SAME_SITE` |
 | `TRUST_PROXY` | `true` in production | Enable `X-Forwarded-For` header parsing |
 
 ### Authentication
@@ -48,6 +49,9 @@ All auth settings are auto-configured when a user table is detected. Override on
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `API_RESULT_LIMIT` | `500` | Maximum records returned per query (hard cap) |
+| `API_INCLUDE_RESULT_LIMIT` | `API_RESULT_LIMIT` | Max rows loaded per included list relation (`0` disables the cap) |
+| `MAX_FILTER_CONDITIONS` | `100` | Max leaf conditions in a single `q` filter (incl. boolean groups) |
+| `MAX_FILTER_ARRAY_LENGTH` | `1000` | Max elements in an array filter (`id=[1,2,3]`) |
 | `REQUEST_TIMEOUT` | `10000` | Default timeout in ms for ApiClient requests |
 | `API_MAX_RETRIES` | `2` | Default retry count for ApiClient requests |
 | `PAGINATION_MODE` | `offset` | Pagination style: `offset` (limit/offset) or `page` (page/pageSize) |
