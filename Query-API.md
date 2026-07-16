@@ -16,15 +16,15 @@ For a model named `users`:
 
 ### Nested Resources
 
-For models with parent-child relationships (e.g., `course` has many `teacher`):
+For models with parent-child relationships (e.g., `post` has many `comment`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/course/:id/teacher` | List child records |
-| `GET` | `/api/v1/course/:id/teacher/:subId` | Get single child record |
-| `POST` | `/api/v1/course/:id/teacher` | Create child record (parent ID injected) |
-| `PATCH` | `/api/v1/course/:id/teacher/:subId` | Update child record |
-| `DELETE` | `/api/v1/course/:id/teacher/:subId` | Delete child record |
+| `GET` | `/api/v1/post/:id/comment` | List child records |
+| `GET` | `/api/v1/post/:id/comment/:subId` | Get single child record |
+| `POST` | `/api/v1/post/:id/comment` | Create child record (parent ID injected) |
+| `PATCH` | `/api/v1/post/:id/comment/:subId` | Update child record |
+| `DELETE` | `/api/v1/post/:id/comment/:subId` | Delete child record |
 
 ## Query Parameters
 
@@ -214,7 +214,7 @@ For list relations (one-to-many), this generates Prisma `{ some: { ... } }`.
 
 Fields hidden from the user by ACL `getOmitFields` **cannot be filtered or sorted on**
 — otherwise a client could infer a restricted value by probing (e.g.
-`q=salary=gt:100000`). Such conditions return `403 field_not_filterable`. The
+`q=balance=gt:100000`). Such conditions return `403 field_not_filterable`. The
 `application` role bypasses this check. Additionally, the user's filter is always
 AND-combined with the model's ACL access filter, so a filter can only narrow results
 within the user's permitted scope — never widen it.
@@ -257,17 +257,17 @@ q=AND(age=gte:18,OR(status=active,role=admin))
 Groups nest to any depth. This request:
 
 ```
-q=OR(AND(OR(name=%max%,school.name=%Realschule%),status=not:inactive),OR(status=active,name=%erika%))
+q=OR(AND(OR(name=%max%,author.name=%Acme%),status=not:inactive),OR(status=active,name=%erika%))
 ```
 
-means **((name~max OR school.name~Realschule) AND status≠inactive) OR (status=active OR name~erika)** and translates to:
+means **((name~max OR author.name~Acme) AND status≠inactive) OR (status=active OR name~erika)** and translates to:
 
 ```json
 {
   "OR": [
     {
       "AND": [
-        { "OR": [ { "name": { "contains": "max" } }, { "school": { "name": { "contains": "Realschule" } } } ] },
+        { "OR": [ { "name": { "contains": "max" } }, { "author": { "name": { "contains": "Acme" } } } ] },
         { "status": { "not": { "equals": "inactive" } } }
       ]
     },
@@ -468,9 +468,9 @@ Rapidd supports composite primary keys (models with `@@id([field1, field2])`).
 Use tilde (`~`) to separate composite key values:
 
 ```
-GET /api/v1/enrollments/student123~course456
-PATCH /api/v1/enrollments/student123~course456
-DELETE /api/v1/enrollments/student123~course456
+GET /api/v1/post_tags/post12~tag34
+PATCH /api/v1/post_tags/post12~tag34
+DELETE /api/v1/post_tags/post12~tag34
 ```
 
 Values are mapped to fields in declaration order from the Prisma schema.
