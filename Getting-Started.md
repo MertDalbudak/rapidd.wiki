@@ -4,7 +4,8 @@ This guide walks you through setting up a new Rapidd project from an existing da
 
 ## Prerequisites
 
-- **Node.js** >= 24.0.0
+- **Node.js** `^22.12` or `>=24` — i.e. Node 22 LTS (22.12+) or 24+. Node 20 reached
+  end-of-life on 2026-04-30 and is no longer supported.
 - **PostgreSQL** or **MySQL/MariaDB** database
 - An existing database with tables (Rapidd reads your schema, it doesn't create it)
 
@@ -213,11 +214,11 @@ Response:
 
 Rapidd generates three types of route files:
 
-**Standalone routes** (e.g., `routes/api/v1/course_schedule.ts`) - Standard CRUD for a model.
+**Standalone routes** (e.g., `routes/api/v1/tag.ts`) - Standard CRUD for a model.
 
-**Parent routes** (e.g., `routes/api/v1/course/index.ts`) - CRUD for a parent model that has sub-routes registered under `/:id/`.
+**Parent routes** (e.g., `routes/api/v1/post/index.ts`) - CRUD for a parent model that has sub-routes registered under `/:id/`.
 
-**Sub-routes** (e.g., `routes/api/v1/course/_teacher.ts`) - CRUD for a child model scoped to a parent via `/:id/teacher/`. Files prefixed with `_` are loaded as sub-routes by the parent's index file.
+**Sub-routes** (e.g., `routes/api/v1/post/_comment.ts`) - CRUD for a child model scoped to a parent via `/:id/comment/`. Files prefixed with `_` are loaded as sub-routes by the parent's index file.
 
 All generated routes set the model instance on `request.model` in the `preHandler` hook
 (with `strictWrites: true`) and use `request.parseListQuery()` for query parsing. Handlers
@@ -245,6 +246,56 @@ Notes for direct Model use: `Decimal` columns come back as Prisma `Decimal` obje
 `Number(x)` / `String(x)`; they JSON-serialize to number strings at the HTTP edge);
 `Model.count("status=active")` takes the filter string directly (not wrapped as `{ q }`);
 and `getMany` defaults `totalResults: true` (pass `false` for the `hasMore` cursor shape).
+
+## Architecture & Updates
+
+Rapidd is a **vendored framework**, not an installed library. It's worth understanding this
+before you build something long-lived on it, because it's the first question that matters for
+maintenance.
+
+**What lives where after `create-project`:**
+
+- The **entire framework source** — `src/orm`, `src/plugins`, `src/auth`, `src/core`,
+  `src/utils`, `src/app.ts` — is copied into *your* repository. Commit it. You can read and
+  edit any of it.
+- `@rapidd/core` is **not** a runtime dependency of your project. Check your generated
+  `package.json`: the only Rapidd package there is `@rapidd/build`, and it's a
+  **devDependency** — its sole job is to (re)generate `src/models/*` and `routes/api/v1/*`
+  from your Prisma schema when you run `npx rapidd build`.
+
+**What this buys you:** total ownership. There is no hosted service, no framework runtime you
+can't step into, no magic you can't `grep`. If the auth flow doesn't fit your needs, you edit
+`src/auth`. Nothing is off-limits.
+
+**The trade-off — how updates work:** because the framework lives in your repo rather than in
+`node_modules`, **`npm update` does not upgrade the framework**. When a new `@rapidd/core`
+release fixes a bug or a security issue in, say, the auth layer, existing projects do **not**
+receive it automatically. Each project is effectively forked from the framework at scaffold
+time. To adopt upstream framework changes you have two options:
+
+1. **Diff against a fresh scaffold** (recommended for core changes). In a scratch directory,
+   run `npx @rapidd/core@latest create-project`, then diff its `src/` against yours and apply
+   the deltas to the files you haven't customized:
+   ```bash
+   mkdir /tmp/rapidd-next && cd /tmp/rapidd-next
+   npx @rapidd/core@latest create-project
+   # compare framework source only (your models/routes/config are yours):
+   diff -ruN /tmp/rapidd-next/src/orm    /path/to/your-project/src/orm
+   diff -ruN /tmp/rapidd-next/src/plugins /path/to/your-project/src/plugins
+   diff -ruN /tmp/rapidd-next/src/auth   /path/to/your-project/src/auth
+   ```
+2. **Bump `@rapidd/build`** and re-run `npx rapidd build` to pick up code-generation
+   improvements (new route/model output). This upgrades *generated* code, not the vendored
+   framework source.
+
+**Keeping upgrades painless:** prefer the extension points over editing framework internals,
+so future diffs stay small. Put access rules in `src/config/acl.ts`, business logic in
+`src/config/middleware.ts`, RLS wiring in `src/config/rls.ts`, and app configuration in
+`config/app.json` — these are yours by design and `create-project` never overwrites them.
+Reserve edits to `src/orm`, `src/plugins`, and `src/auth` for cases the hooks genuinely can't
+cover, and keep them localized. Watch the [releases](https://github.com/MertDalbudak/rapidd/releases)
+and [CHANGELOG](https://github.com/MertDalbudak/rapidd/blob/master/CHANGELOG.md) so you know
+when a security-relevant framework change lands.
 
 ## Next Steps
 
