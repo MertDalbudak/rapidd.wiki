@@ -5,7 +5,9 @@ This guide walks you through setting up a new Rapidd project from an existing da
 ## Prerequisites
 
 - **Node.js** `^22.12` or `>=24` — i.e. Node 22 LTS (22.12+) or 24+. Node 20 reached
-  end-of-life on 2026-04-30 and is no longer supported.
+  end-of-life on 2026-04-30 and is no longer supported. The 22.12 floor comes from Prisma 7,
+  which uses `require(esm)` — unflagged only from Node 22.12; older 22.x patch releases won't
+  run Prisma's client.
 - **PostgreSQL** or **MySQL/MariaDB** database
 - An existing database with tables (Rapidd reads your schema, it doesn't create it)
 
@@ -29,7 +31,12 @@ npx @rapidd/core create-project && npm install
 
 ### 1. Configure your database
 
-Create a `.env` file in your project root:
+`create-project` scaffolds a `.env.example` documenting every supported variable. Copy it and
+set your database URL:
+
+```bash
+cp .env.example .env
+```
 
 ```env
 DATABASE_URL="postgresql://user:password@localhost:5432/mydb?schema=public"
@@ -74,30 +81,16 @@ This generates:
 - `src/config/acl.ts` - Access control configuration (if not already present)
 - `src/config/middleware.ts` - Middleware hooks (if not already present)
 
-### 5. Create entry point
-
-Create `main.ts` in your project root:
-
-```typescript
-import 'dotenv/config';
-import { buildApp } from './src/app';
-
-async function start() {
-    const app = await buildApp();
-    const port = parseInt(process.env.PORT || '3000', 10);
-    const host = process.env.HOST || '0.0.0.0';
-
-    await app.listen({ port, host });
-}
-
-start();
-```
-
-### 6. Start the development server
+### 5. Start the development server
 
 ```bash
 npx tsx watch main.ts
 ```
+
+> **You don't need to write an entry point.** `create-project` already scaffolded `main.ts` in
+> your project root. It loads `.env`, builds the Fastify app via `buildApp()`, listens on the
+> `PORT` / `HOST` from your environment, logs startup, and exits non-zero if boot fails. Edit it
+> only if you need custom bootstrap logic.
 
 Your API is now running. Every table in your database has REST endpoints:
 
