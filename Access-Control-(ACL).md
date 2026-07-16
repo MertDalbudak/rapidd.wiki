@@ -246,7 +246,7 @@ const acl: AclConfig = {
                 if (user.role === 'admin') return [];
 
                 // Hide sensitive fields from non-admins
-                return ['password', 'passwordHash', 'ssn', 'salary'];
+                return ['password', 'passwordHash', 'ssn', 'balance'];
             },
         },
 
@@ -268,7 +268,7 @@ const acl: AclConfig = {
 1. **Direct queries** - Fields are added to Prisma's `omit` clause
 2. **Relation includes** - When the model is loaded as a relation (at any depth), omit fields are applied
 3. **Field selection** - Even when using `?fields=`, omitted fields are excluded from the `select` clause
-4. **Filtering & sorting** - `q=salary=gt:100000` or `sort=salary` on a hidden field returns
+4. **Filtering & sorting** - `q=balance=gt:100000` or `sort=balance` on a hidden field returns
    `403 field_not_filterable`, so a client can't infer a hidden value by probing
 
 This means a user can never read an omitted field — or its ordering/existence — even by
