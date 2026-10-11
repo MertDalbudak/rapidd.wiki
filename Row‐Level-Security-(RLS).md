@@ -4,11 +4,43 @@ Rapidd supports database-enforced Row-Level Security for PostgreSQL. RLS policie
 
 ## How It Works
 
-1. You define a function in `src/config/rls.ts` that maps request data to SQL session variables
+1. You declare which SQL session variables the API sets — from the signed-in user or a request
+   header — in `config/rls.json` (the [setup wizard](Setup) edits it), or with a function in
+   `src/config/rls.ts`
 2. Rapidd sets those variables before every database query
 3. Your PostgreSQL RLS policies read the variables to filter rows
 
 This happens transparently — you write standard Prisma code and RLS is applied automatically.
+
+## With the setup wizard
+
+*Row-level security* in the [setup wizard](Setup) does the whole setup:
+
+- **Enforcement** — whether the policies can work at all: the API's database role must not be a
+  superuser or have `BYPASSRLS`; a role that owns a table skips its policies unless the table
+  `FORCE`s row-level security; sign-in reads the user table before any variable is set, so with
+  RLS on that table `DATABASE_URL_ADMIN` must bypass it. Each problem is listed.
+- **Session variables** — `config/rls.json`, with presets for the user id, the user's role and a
+  tenant header. A header variable needs `CORS_ALLOWED_HEADERS` for browser apps — the page
+  offers to add it.
+- **Tables & policies** — every table of the schema: RLS off / on / forced, its owner and
+  policies. Turn RLS on or off, force it, drop a policy, or add one with the policy builder:
+  rows where columns equal variables (all or any of them), optionally every row for a variable
+  value (an administrator role), for all commands or only reads, inserts, updates or deletes.
+  The builder shows the SQL first; it runs in one transaction with `DATABASE_URL_ADMIN` when set.
+
+```sql
+-- product: one tenant per request, administrators see every row
+ALTER TABLE "public"."product" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."product" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "product_all_current_tenant_id_ADMIN" ON "public"."product"
+    FOR ALL
+    USING (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_role', true) = 'ADMIN')
+    WITH CHECK (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_role', true) = 'ADMIN');
+```
+
+Policy SQL is generated on the server from table and column names checked against the schema;
+variable names and values are validated — nothing typed in the browser reaches the database as SQL.
 
 ## Auto-Detection
 
@@ -44,9 +76,40 @@ Key components:
 
 ## Configuration
 
-### The RLS Config File
+### Session variables: `config/rls.json`
 
-`src/config/rls.ts` exports a function that receives the Fastify request and returns key-value pairs. Each key becomes a SQL session variable name, each value is set per-request.
+```json
+{
+    "variables": {
+        "current_user_id": "user.id",
+        "current_user_role": "user.role",
+        "current_tenant_id": "header.x-tenant-id"
+    }
+}
+```
+
+Each variable is set as `app.<name>` (see `RLS_NAMESPACE`) from an attribute of the signed-in
+user (`user.<attribute>`, nested: `user.org.id`) or a request header (`header.<name>`). A
+missing value is not set — `current_setting(..., true)` then returns an empty value and
+policies comparing with it match no row. An unusable file stops the API at start (the setup
+wizard opens).
+
+The default `src/config/rls.ts` loads it:
+
+```typescript
+// src/config/rls.ts
+import type { RlsContextFn } from '../types';
+import { rlsFromConfig } from '../core/rlsRules';
+
+const rlsContext: RlsContextFn = rlsFromConfig();
+
+export default rlsContext;
+```
+
+### The RLS Config Function
+
+For anything `config/rls.json` cannot express, replace that export with your own function — the
+wizard then shows the variables as *set in code*. `src/config/rls.ts` exports a function that receives the Fastify request and returns key-value pairs. Each key becomes a SQL session variable name, each value is set per-request.
 
 ```typescript
 // src/config/rls.ts
@@ -321,7 +384,7 @@ Both RLS and ACL control data access. They serve different purposes and can be u
 Rapidd's transaction helper automatically includes RLS context:
 
 ```typescript
-import { prismaTransaction } from '@rapidd/core';
+import { prismaTransaction } from './src/core/prisma';
 
 // RLS variables are set inside the transaction
 const [users, count] = await prismaTransaction([
@@ -344,7 +407,7 @@ For the Model class, all operations (getMany, get, create, update, delete) autom
 - **PostgreSQL only** - MySQL/MariaDB don't have native RLS
 - **Performance overhead** - Every query is wrapped in a transaction. For read-heavy workloads, this adds overhead
 - **Prisma limitations** - Some complex Prisma operations may not work as expected with RLS (e.g., `createMany` doesn't trigger `$allOperations` per row)
-- **No automatic policy generation** - You must write SQL policies manually based on your schema
+- **Policies from the wizard are equality checks** — a column equals a variable (all or any), plus an optional bypass value. Write anything else (subqueries, ranges, functions) in SQL; the wizard lists and can drop every policy either way
 
 ## Debugging
 
