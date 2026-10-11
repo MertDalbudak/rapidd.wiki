@@ -1,6 +1,6 @@
 # Internationalization (i18n)
 
-Rapidd includes a built-in internationalization system that translates error messages, API responses, and email templates. It ships with 10 languages and supports parameter interpolation and nested translations.
+Rapidd includes a built-in internationalization system that translates error messages and API responses. It ships with 10 languages and supports parameter interpolation and nested translations.
 
 ## Included Languages
 
@@ -22,20 +22,22 @@ Rapidd includes a built-in internationalization system that translates error mes
 1. Translation files live in `locales/` as JSON (e.g., `locales/en_US.json`)
 2. On startup, all locale files are loaded into memory
 3. The `LanguageDict` singleton provides `get()` for lookups
-4. Error messages, response helpers, and email templates all use the same system
+4. Error messages and response helpers use the same system — and so can your own code (`request.getTranslation()`, `LanguageDict.get()`)
 
 ## Language Resolution
 
 The user's language is determined per-request in this order:
 
-1. **`lang` cookie** — If the client sets a `lang` cookie with a language code
+1. **`lang` cookie** — If the client sets a `lang` cookie naming an allowed language (`de_DE`, `de-DE` or just `de`); anything else is ignored
 2. **`Accept-Language` header** — Parsed with quality weights (e.g., `Accept-Language: de-DE,de;q=0.9,en;q=0.8`)
-3. **Default** — First language in `config/app.json` that has a matching locale file
+3. **Default** — `DEFAULT_LANGUAGE` (e.g. `de_DE`) when it is allowed and has a locale file, else the first language in `config/app.json` that has one
 
 ### Matching Logic
 
 - **Exact match first:** `de-DE` → `de_DE`
-- **Language family match:** `en-GB` → `en_US` (matches the `en` prefix)
+- **Language family match:** `en-GB` → `en_US`, `de` → `de_DE` (matches the language prefix)
+
+Message parameters that are objects are rendered as JSON (not `[object Object]`).
 
 The resolved language is available as `request.language` in all routes.
 
@@ -96,7 +98,7 @@ Nested translations are resolved recursively. Parameters are passed through to n
 All `ErrorResponse` instances are automatically translated:
 
 ```typescript
-import { ErrorResponse } from '@rapidd/core';
+import { ErrorResponse } from './src/core/errors';
 
 // This message key is looked up in the locale file
 throw new ErrorResponse(400, 'missing_required_field', { field: 'email' });
@@ -139,7 +141,7 @@ fastify.get('/api/greeting', async (request, reply) => {
 ### Direct API
 
 ```typescript
-import { LanguageDict } from '@rapidd/core';
+import { LanguageDict } from './src/core/i18n';
 
 // Static method
 const text = LanguageDict.get('welcome', null, 'de_DE');
@@ -154,16 +156,15 @@ const dict = new LanguageDict('de_DE');
 const text = dict.get('welcome');
 ```
 
-## Usage in Email Templates
+## Usage in Your Own Content
 
-The `__()` helper is injected into all EJS email templates:
+Emails, PDFs or push notifications rendered by your app can use the same dictionaries:
 
-```ejs
-<h1><%= __('welcome') %></h1>
-<p><%= __('greeting', { name: name }) %></p>
+```typescript
+import { LanguageDict } from './src/core/i18n';
+
+const subject = LanguageDict.get('welcome_subject', { name: user.name }, user.language);
 ```
-
-See [Mailer](Mailer) for details on email template localization.
 
 ## Adding a New Language
 
