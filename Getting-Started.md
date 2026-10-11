@@ -29,6 +29,28 @@ npx @rapidd/core create-project && npm install
 
 ## Setup
 
+Start the project — it has no configuration yet, so the **setup wizard** opens instead of the API:
+
+```bash
+npm run dev
+```
+
+```
+  Rapidd is not configured yet — the setup wizard is running.
+    · DATABASE_URL: Required
+    · prisma/client: The Prisma client has not been generated
+
+  Open:  http://localhost:3000/setup?password=gTnAefocsLsR71LKcxWXKP_DzJIDZlXj
+```
+
+Open the link and walk through it: enter and test the database connection, read the schema from
+an existing database (or create the tables from your schema), generate the Prisma client and the
+models / routes / ACL, create the first user, review, and **Save and start the API** — the API
+starts right away in the same process. See [Setup Wizard](Setup) for everything it covers.
+
+<details>
+<summary>The same steps by hand</summary>
+
 ### 1. Configure your database
 
 `create-project` scaffolds a `.env.example` documenting every supported variable. Copy it and
@@ -78,19 +100,21 @@ npx rapidd build
 This generates:
 - `src/models/*.ts` - Model subclasses for each table
 - `routes/api/v1/*.ts` - REST routes (GET, POST, PATCH, DELETE) for each model
-- `src/config/acl.ts` - Access control configuration (if not already present)
-- `src/config/middleware.ts` - Middleware hooks (if not already present)
+- `src/config/acl.ts` - Access control configuration (if not already present); credential columns
+  (password hashes, secrets, tokens) are omitted from responses by default
 
 ### 5. Start the development server
 
 ```bash
-npx tsx watch main.ts
+npm run dev
 ```
 
+</details>
+
 > **You don't need to write an entry point.** `create-project` already scaffolded `main.ts` in
-> your project root. It loads `.env`, builds the Fastify app via `buildApp()`, listens on the
-> `PORT` / `HOST` from your environment, logs startup, and exits non-zero if boot fails. Edit it
-> only if you need custom bootstrap logic.
+> your project root. It loads `.env`, serves the setup wizard while the API cannot start, then
+> builds the Fastify app via `buildApp()`, listens on the `PORT` / `HOST` from your environment,
+> and exits non-zero if boot fails. Edit it only if you need custom bootstrap logic.
 
 Your API is now running. Every table in your database has REST endpoints:
 
@@ -124,7 +148,8 @@ my-project/
       QueryBuilder.ts       # Query builder (from rapidd)
     plugins/                # Fastify plugins (from rapidd)
     core/                   # Core utilities (from rapidd)
-    services/               # ApiClient, Mailer, Logger
+    auth/                   # Auth, identity providers, session stores (from rapidd)
+    utils/                  # ApiClient, Logger
     app.ts                  # App factory
   routes/
     api/v1/
@@ -135,9 +160,6 @@ my-project/
     en_US.json              # English translations
     de_DE.json              # German translations
     ...
-  templates/
-    email/                  # EJS email templates
-    layouts/                # Email layout wrappers
   config/
     app.json                # Services, email configs, languages
   .env                      # Environment variables
@@ -203,6 +225,22 @@ Response:
 }
 ```
 
+Company directory or single sign-on instead (or in addition)? Add a provider with env vars — no code:
+
+```env
+AUTH_PROVIDERS=ldap,local                 # Active Directory first, local accounts as fallback
+LDAP_URL=ldaps://dc1.corp.example.com
+LDAP_BIND_DN=CN=svc-api,OU=Service Accounts,DC=corp,DC=example,DC=com
+LDAP_BIND_PASSWORD=...
+LDAP_SEARCH_BASE=DC=corp,DC=example,DC=com
+```
+
+OpenID Connect (Entra ID, Keycloak, Okta, ...) and WebDAV work the same way — see [Authentication](Authentication).
+
+## Running in production
+
+`main.ts` starts the server with `startServer()`: `/health` and `/health/ready` for probes, graceful shutdown on `SIGTERM`, a request id on every response and log line. See [Deployment & Production](Deployment-&-Production).
+
 ## Generated Route Structure
 
 Rapidd generates three types of route files:
@@ -239,6 +277,15 @@ Notes for direct Model use: `Decimal` columns come back as Prisma `Decimal` obje
 `Number(x)` / `String(x)`; they JSON-serialize to number strings at the HTTP edge);
 `Model.count("status=active")` takes the filter string directly (not wrapped as `{ q }`);
 and `getMany` defaults `totalResults: true` (pass `false` for the `hasMore` cursor shape).
+`getMany({ where })` adds a server-side Prisma `where` (AND-ed with the client filter and the
+ACL — never pass unparsed client input there); `q` may also be an object of field equality
+conditions (`{ courseId: '5' }`, parsed by field type). `model.parseKey('courseId', '5')` parses a
+URL segment the way ids are parsed.
+
+`upsertMany` reports `created`, `updated`, `skipped` (new rows the bulk insert dropped on a
+unique conflict) and `failed`/`totalFailed`. On PostgreSQL each record's failure is contained by a
+savepoint, so the report matches what commits; a repeated key within one batch updates the row
+the batch created; deadlocks and serialization conflicts fail the whole call.
 
 ## Architecture & Updates
 
