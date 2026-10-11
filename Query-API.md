@@ -26,6 +26,9 @@ For models with parent-child relationships (e.g., `post` has many `comment`):
 | `PATCH` | `/api/v1/post/:id/comment/:subId` | Update child record |
 | `DELETE` | `/api/v1/post/:id/comment/:subId` | Delete child record |
 
+The list is scoped to the parent on the server: a `?q=` filter can narrow it but never reach
+another parent's records. Ids in the path are parsed by the key's type (see [Record Ids](#record-ids)).
+
 ## Query Parameters
 
 | Parameter | Type | Default | Description |
@@ -98,6 +101,16 @@ When `PAGINATION_MODE=page`:
 }
 ```
 
+### Create and Update Responses
+
+`POST` and `PATCH` answer with the record — its fields, without relations. `?include=` adds
+relations, with the same names and access rules as on reads:
+
+```
+POST  /api/v1/posts?include=author
+PATCH /api/v1/users/7?include=posts
+```
+
 ### Error Response
 
 ```json
@@ -165,6 +178,16 @@ Decimal numbers are supported: `q=price=gt:9.99`, `q=score=between:1.5;3.7`
 
 Date formats: `2024-01-01`, `2024-01-01T00:00:00`, `2024-01-01T12:30:00.000Z`
 
+A **date-only** value means a calendar day: `on:2024-06-15` (and `createdAt=2024-06-15`) match
+`[start of 2024-06-15, start of 2024-06-16)`, and `before:` / `from:` / ... use the start of the day.
+Which instants a day covers depends on a timezone — `API_TIMEZONE` (IANA name, e.g.
+`Europe/Berlin`) when set, otherwise the server's own. Set it in production so results don't
+change with the host's timezone; DST days (23 h / 25 h) are handled. Values with a time
+(`2024-06-15T10:00:00Z`) are exact instants and unaffected.
+
+**`DATE` columns** (`DateTime @db.Date` — birthdays, due dates) hold calendar days without a time:
+`birthday=2015-01-04` matches that day exactly, whatever the timezone.
+
 ### Array Filters (IN)
 
 ```
@@ -179,6 +202,16 @@ When array items contain `%` wildcards, the field becomes its own OR group of `c
 conditions. Each field's wildcard array is grouped independently, so
 `q=name=[%a%,%b%],title=[%c%,%d%]` means **(name~a OR name~b) AND (title~c OR title~d)**
 — not one flat OR across all four.
+
+### Array Columns (PostgreSQL)
+
+Scalar list columns (`tags String[]`) are tested by element:
+
+```
+q=tags=sale            # tags contains "sale"            → { has: "sale" }
+q=tags=[sale,new]      # contains any of them            → { hasSome: [...] }
+q=tags=not:sale        # does not contain "sale"
+```
 
 ### Null Checks
 
@@ -235,6 +268,8 @@ Translates to:
     "name": { "contains": "John" }
 }
 ```
+
+Repeating the parameter combines the filters with AND as well: `?q=status=active&q=role=admin`.
 
 ### Boolean Groups (`OR(...)` / `AND(...)`)
 
@@ -308,6 +343,8 @@ GET /api/v1/users?include=posts
 GET /api/v1/users?include=posts,profile
 ```
 
+A name that is not a relation of the model answers `400 relation_not_exist`.
+
 ### Deep Nested Relations
 
 Use dot notation for deeper levels:
@@ -346,11 +383,14 @@ Returns only `id`, `name`, and `email` for each user.
 
 ### With Relations
 
-Include relation fields using dot notation:
+Include relation fields using dot notation — the relation is included by itself:
 
 ```
 GET /api/v1/users?fields=id,name,posts.title,posts.createdAt
 ```
+
+`include=posts` as well is fine (the same result). A name that is not a relation of the model
+answers `400 relation_not_exist`.
 
 Returns:
 ```json
@@ -447,7 +487,7 @@ GET /api/v1/users?page=2&pageSize=10    # Page 2
 - Default `limit`/`pageSize`: 25
 - Maximum `limit`: `API_RESULT_LIMIT` env var (default: 500)
 - Values exceeding the max are clamped silently
-- `offset` must be a non-negative integer
+- A negative or non-numeric `offset` counts as 0
 
 ### Total Count
 
@@ -458,6 +498,34 @@ GET /api/v1/users?totalResults=true
 ```
 
 ---
+
+## Values in Requests and Responses
+
+| Column type | In responses | In request bodies |
+|-------------|--------------|-------------------|
+| `BigInt` | a string (`"9007199254740993"` — JSON numbers lose precision past 2^53) | a number or a string |
+| `Decimal` | a string with the column's scale (`"12.35"`) | a number or a string |
+| `DateTime` | an ISO-8601 instant (`2024-06-15T10:00:00.000Z`) | an ISO-8601 instant, or a date-only `2024-06-15`: the start of that day in `API_TIMEZONE` (else the server's timezone) |
+| `DateTime @db.Date` | midnight UTC of the day (`2015-01-04T00:00:00.000Z`) | `2015-01-04` (or an instant) |
+| `Json` | the JSON value | any JSON value |
+
+MariaDB `JSON` columns are introspected by Prisma as long text (`String`) — the setup wizard types
+them `Json` when it reads the database, or on request for a schema read before (see
+[Setup](Setup#json-columns-on-mariadb)). Typed `String`, they arrive and leave as strings.
+
+## Record Ids
+
+Ids in the URL (`/:id`, `/:subId`, composite keys) are parsed by the key's type from the Prisma
+schema before any query runs. A value that doesn't fit is a `400 invalid_id` instead of a
+database error or a silently different record:
+
+| Key type | Accepted | Rejected |
+|----------|----------|----------|
+| `Int` | `42`, `-7` | `abc`, `12abc`, `1.5`, values past 2^53 |
+| `BigInt` | any integer, exactly (`9007199254740993`) | `1e3`, `abc` |
+| `Float` / `Decimal` | `19.99` (Decimal keeps every digit) | `abc` |
+| `String @db.Uuid` | UUIDs in any form PostgreSQL accepts | `not-a-uuid` |
+| `DateTime` | ISO dates | unparseable values |
 
 ## Composite Primary Keys
 
@@ -477,7 +545,8 @@ Values are mapped to fields in declaration order from the Prisma schema.
 
 ### Type Coercion
 
-Composite key values from the URL are automatically coerced to the correct type based on the Prisma schema (e.g., `Int` fields are parsed as integers).
+Each part is parsed by its field's type, as described in [Record Ids](#record-ids). A compound
+key with a custom name (`@@id([a, b], name: "pk")`) is addressed the same way.
 
 ---
 
@@ -492,7 +561,7 @@ by the framework's global error handler — generated routes don't need `try/cat
 | Invalid filter field | 400 | `invalid_filter_field` |
 | Filtering/sorting a restricted field | 403 | `field_not_filterable` |
 | Filtering a relation by scalar (no FK) | 400 | `cannot_filter_relation_directly` |
-| Invalid relation name | 400 | `relation_not_exist` |
+| Unknown relation in a filter path, `include` or `fields` | 400 | `relation_not_exist` |
 | Invalid sort field | 400 | `invalid_sort_field` |
 | Invalid filter value for the field type | 400 | `invalid_filter_value` |
 | Invalid date format | 400 | `invalid_date_format` |
@@ -503,11 +572,19 @@ by the framework's global error handler — generated routes don't need `try/cat
 | Too many filter conditions | 400 | `too_many_filter_conditions` |
 | Filter relation path too deep | 400 | `filter_path_too_deep` |
 | Filter array too large | 400 | `filter_array_too_large` |
+| Id doesn't fit the key's type | 400 | `invalid_id` |
 | Record not found | 404 | `record_not_found` |
 | No permission | 403 | `no_permission` |
-| Unique constraint violated | 409 | Dynamic (shows duplicate fields) |
+| Unique constraint violated | 409 | `duplicate_entry` (names the field and value) |
+| Foreign key violated | 400 | `foreign_key_constraint_failed` |
+| Check constraint violated | 400 | `database_constraint_failed` |
+| Value too long / out of range / invalid | 400 | `value_too_long` / `value_out_of_range` / `invalid_value` |
+| Invalid request body (type, missing field) | 400 | `data_validation_error` — `message` says which field and why, `data.field` names it |
+| A row-level security policy refuses a write | 403 / 404 | `no_permission` (insert) / `required_records_not_found` (update, delete) |
+| Deadlock / serialization failure | 409 | `transaction_write_conflict` |
 
-All Prisma errors are caught and mapped to appropriate HTTP status codes (P2000-P2034).
+All Prisma errors are caught and mapped to appropriate HTTP status codes (P2000–P2034, and the
+database errors Prisma 7.10 reports as P2039).
 
 ---
 
