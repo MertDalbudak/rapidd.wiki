@@ -7,7 +7,7 @@ Rapidd includes a Fastify plugin for handling multipart file uploads with MIME t
 Register the upload plugin on your Fastify instance or a specific route scope:
 
 ```typescript
-import { uploadPlugin } from '@rapidd/core';
+import { uploadPlugin } from './src/plugins/upload';
 
 // Register globally
 await app.register(uploadPlugin, {
@@ -209,7 +209,8 @@ Uploaded files are first saved to the temp directory (`temp/uploads/` by default
 ## Example: Avatar Upload with Validation
 
 ```typescript
-import { uploadPlugin, ErrorResponse } from '@rapidd/core';
+import { uploadPlugin } from './src/plugins/upload';
+import { ErrorResponse } from './src/core/errors';
 
 app.register(async (scope) => {
     await scope.register(uploadPlugin, {
