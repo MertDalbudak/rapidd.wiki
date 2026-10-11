@@ -4,6 +4,11 @@ The ApiClient is a config-driven HTTP client for making external API calls. It s
 
 ## Configuration
 
+The [setup wizard](Setup) edits the services (*Services*): base URL, authorization, default
+headers and query parameters, and endpoints — each endpoint with a **test call** that uses the
+configuration as it is on screen, unsaved changes included. Credentials entered there are saved
+as settings and referenced from `config/app.json` as `${NAME}`.
+
 External services are defined in `config/app.json` under the `services` key:
 
 ```json
@@ -31,6 +36,17 @@ External services are defined in `config/app.json` under the `services` key:
     }
 }
 ```
+
+### Secrets: use environment variables
+
+Strings in `config/app.json` may reference environment variables as `${NAME}` or `${NAME:-default}` — keep API keys, passwords and client secrets out of the committed file:
+
+```json
+"authorization": { "type": "oauth2", "hostname": "login.microsoftonline.com", "token_path": "/${GRAPH_TENANT}/oauth2/v2.0/token",
+                   "client_id": "${GRAPH_CLIENT_ID}", "client_secret": "${GRAPH_CLIENT_SECRET}", "scope": "https://graph.microsoft.com/.default" }
+```
+
+Unset variables without a default become empty strings and are reported at startup.
 
 ### Service Config
 
@@ -153,7 +169,7 @@ Any auth type can use a custom header instead of `Authorization`:
 ### Calling a Configured Endpoint
 
 ```typescript
-import { ApiClient } from '@rapidd/core';
+import { ApiClient } from './src/utils/ApiClient';
 
 // Simple GET
 const user = await ApiClient.call('MyAPI', 'getUser', {
@@ -252,15 +268,19 @@ await client.delete('/path');
 
 ## Retry Behavior
 
-Failed requests are retried with exponential backoff:
+Failed requests are retried with exponential backoff and jitter:
 
-- **Default retries:** 2 (configurable via `API_MAX_RETRIES` env var)
-- **Backoff formula:** `min(1000 * 2^attempt, 5000)` ms
-  - Attempt 0: 1 second
-  - Attempt 1: 2 seconds
-  - Attempt 2+: 5 seconds (capped)
-- **Client errors (4xx) are NOT retried** — only server errors (5xx) and network failures
-- **Timeouts:** Default 10 seconds (configurable via `REQUEST_TIMEOUT` env var)
+- **Only idempotent methods retry by default** (GET, HEAD, OPTIONS, PUT, DELETE: `API_MAX_RETRIES`, default 2). POST and PATCH are **not** retried unless you pass `retries` — a retried POST can create a record (an invoice, a sent email) twice.
+- **Backoff:** `min(1000 * 2^attempt, 5000)` ms, randomized between 50% and 100% of that
+- **Client errors (4xx) are NOT retried** — except **429**, which is retried after the server's `Retry-After` (capped at 5 s)
+- **Timeouts:** per attempt, default 10 seconds (`REQUEST_TIMEOUT`) — also when you pass your own `AbortSignal`
+- **Cancellation:** aborting your signal stops immediately, without retries
+
+```typescript
+await ApiClient.call('Billing', 'createInvoice', { body, retries: 2 }); // opt in for a POST you know is idempotent
+```
+
+OAuth2 client-credential tokens are cached until shortly before they expire; concurrent calls share one token request.
 
 ## Query Parameter Building
 
@@ -290,14 +310,16 @@ Responses are automatically parsed based on `Content-Type`:
 
 | Content-Type | Parsing |
 |-------------|---------|
-| `application/json` | `response.json()` |
-| `text/*` | `response.text()` |
+| `*json*` (`application/json`, `application/problem+json`, ...) | JSON — `null` for an empty body, the raw text when it isn't valid JSON |
+| `text/*`, `*xml*` | `response.text()` |
 | Other | `response.arrayBuffer()` |
+
+`204`, `205` and `304` responses return `null`.
 
 Non-2xx responses throw an `ApiClientError`:
 
 ```typescript
-import { ApiClientError } from '@rapidd/core';
+import { ApiClientError } from './src/utils/ApiClient';
 
 try {
     await ApiClient.call('MyAPI', 'getUser', { params: { id: '999' } });
