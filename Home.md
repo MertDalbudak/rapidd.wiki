@@ -1,56 +1,48 @@
-# Rapidd Wiki
+# Rapidd
 
-Welcome to the Rapidd documentation. Rapidd is a code-first REST API framework for TypeScript that turns your database schema into a fully-featured API with authentication, access control, and more.
+Rapidd turns your database into a REST API, in a TypeScript project you own. Everything it generates
+is yours to change. These pages show you how.
 
-## Table of Contents
+**New here?** [Getting Started](Getting-Started) takes you from an empty folder to a running API.
 
-### Getting Started
-- **[Getting Started](Getting-Started)** - Installation, setup, and your first API
-- **[Setup Wizard](Setup)** - Configure everything in the browser on first start
+## What do you want to do?
 
-### Core Concepts
-- **[Configuration](Configuration)** - Environment variables, `config/app.json`, and project structure
-- **[Query API](Query-API)** - Filtering, sorting, pagination, relations, and field selection
-- **[Authentication](Authentication)** - Local, LDAP / Active Directory, OpenID Connect / OAuth2 (Entra ID, Keycloak, ...), WebDAV; rotating sessions
-- **[Access Control (ACL)](Access-Control-(ACL))** - Per-model read/write/delete permissions and field omission
-- **[Model Middleware](Model-Middleware)** - Before/after hooks for CRUD operations
-- **[Row-Level Security (RLS)](Row‐Level-Security-(RLS))** - Database-enforced per-user access via PostgreSQL RLS
+| I want to… | Read |
+|---|---|
+| set up a project | [Getting Started](Getting-Started), [Setup Wizard](Setup) |
+| see how it fits a project like mine | [Scenarios](Scenarios) |
+| change or add something | [Make It Yours](Make-It-Yours) |
+| run my own code when records change | [Model Middleware](Model-Middleware) |
+| let people sign in | [Authentication](Authentication) |
+| decide who sees and changes what | [Access Control](Access-Control-(ACL)), and in PostgreSQL itself: [Row-Level Security](Row‐Level-Security-(RLS)) |
+| filter, sort and load related records | [Query API](Query-API) |
+| accept files | [File Uploads](File-Uploads) |
+| call another system | [ApiClient](ApiClient) |
+| answer in the user's language | [Internationalization](Internationalization-(i18n)) |
+| limit how often clients may call | [Rate Limiting](Rate-Limiting) |
+| look up a setting | [Configuration](Configuration) |
+| go live | [Deployment & Production](Deployment-&-Production) |
 
-### Utilities
-- **[ApiClient](ApiClient)** - Config-driven HTTP client with auth, retries, and fluent builder
-- **[File Uploads](File-Uploads)** - Multipart uploads with MIME validation and type presets
-- **[Rate Limiting](Rate-Limiting)** - Redis + in-memory fallback, per-path configuration
-- **[Internationalization (i18n)](Internationalization-(i18n))** - Multi-language support with parameter interpolation
+Almost everything works on PostgreSQL, MySQL and MariaDB. The exception is row-level security, which only
+PostgreSQL has.
 
-### Deployment
-- **[Deployment & Production](Deployment-&-Production)** - Docker, health checks, graceful shutdown, logging, and production checklist
+## Where things are
 
----
-
-## Quick Reference
-
-| Feature | Status | Database |
-|---------|--------|----------|
-| CRUD API generation | Built-in | PostgreSQL, MySQL/MariaDB |
-| Authentication (local, LDAP/AD, OIDC, WebDAV) | Auto-detected / env | Any |
-| Row-Level Security | Auto-enabled | PostgreSQL only |
-| Rate Limiting | Redis + memory fallback | Any |
-| i18n | 10 languages included | N/A |
-
-## Architecture Overview
+The files marked ● are the ones you'll work in. The rest is the framework: there to read, and to change
+if you ever need to.
 
 ```
 your-project/
   prisma/
-    schema.prisma          # Your database schema (source of truth)
+    schema.prisma        ● # Your database schema (source of truth)
   src/
     config/
-      acl.ts               # Access control rules
-      auth.ts              # Identity providers & mapping (optional — env vars cover most setups)
-      rls.ts               # Row-level security context
+      acl.ts             ● # Access control rules
+      auth.ts            ● # Identity providers & mapping (optional — env vars cover most setups)
+      rls.ts             ● # Row-level security context
     middleware/
-      model.ts             # Before/after CRUD hooks
-    models/                # Generated model subclasses
+      model.ts           ● # Before/after CRUD hooks
+    models/              ● # Your models
     orm/
       Model.ts             # Base model with ACL + middleware
       QueryBuilder.ts      # REST -> Prisma query translation
@@ -71,7 +63,7 @@ your-project/
       dmmf.ts              # Schema introspection
     auth/
       Auth.ts              # Sessions, tokens, provider orchestration
-      providers/           # local, LDAP, OIDC, WebDAV
+      providers/           # local, LDAP, OIDC, SAML, WebDAV
       stores/              # Redis / memory session stores
     utils/
       ApiClient.ts         # HTTP client for external APIs
@@ -79,11 +71,11 @@ your-project/
     app.ts                 # Fastify app factory (plugin registration)
     server.ts              # startServer(): listen + graceful shutdown
   routes/
-    api/v1/                # Auto-generated REST routes
-  locales/                 # Translation JSON files
+    api/v1/              ● # Your endpoints
+  locales/               ● # Translation JSON files
   config/
-    app.json               # Services, auth strategies per path, languages
-    rate-limit.json        # Per-path rate limit config
-  .env                     # Environment configuration
-  main.ts                  # Entry point
+    app.json             ● # Services, auth strategies per path, languages
+    rate-limit.json      ● # Per-path rate limit config
+  .env                   ● # Environment configuration
+  main.ts                ● # Entry point: plugins, hooks
 ```

@@ -1,6 +1,6 @@
 # ApiClient
 
-The ApiClient is a config-driven HTTP client for making external API calls. It supports multiple authentication methods, automatic retries with exponential backoff, path parameter templating, and a fluent builder for ad-hoc requests.
+Your API needs to call another one: billing, shipping, a CRM. Describe it once in `config/app.json`, and call it by name from anywhere in your code. ApiClient takes care of signing in, tokens, timeouts and retries. For a single request, there's a short form without any configuration.
 
 ## Configuration
 
@@ -270,14 +270,32 @@ await client.delete('/path');
 
 Failed requests are retried with exponential backoff and jitter:
 
-- **Only idempotent methods retry by default** (GET, HEAD, OPTIONS, PUT, DELETE: `API_MAX_RETRIES`, default 2). POST and PATCH are **not** retried unless you pass `retries` — a retried POST can create a record (an invoice, a sent email) twice.
+- **Every method retries by default** — `API_MAX_RETRIES` times (default 2), POST and PATCH too.
+- **`config/app.json` turns it off** for calls that must not run twice (a retried POST can create
+  an invoice or send an email twice): `"retry": false` on a service applies to all its endpoints;
+  `"retry"` on an endpoint overrides its service. A `retries` count passed in code wins over both.
 - **Backoff:** `min(1000 * 2^attempt, 5000)` ms, randomized between 50% and 100% of that
 - **Client errors (4xx) are NOT retried** — except **429**, which is retried after the server's `Retry-After` (capped at 5 s)
 - **Timeouts:** per attempt, default 10 seconds (`REQUEST_TIMEOUT`) — also when you pass your own `AbortSignal`
 - **Cancellation:** aborting your signal stops immediately, without retries
 
+```json
+{
+    "services": {
+        "Billing": {
+            "hostname": "billing.example.com",
+            "retry": false,
+            "endpoints": {
+                "createInvoice": { "path": "/invoices", "method": "POST" },
+                "status": { "path": "/status", "retry": true }
+            }
+        }
+    }
+}
+```
+
 ```typescript
-await ApiClient.call('Billing', 'createInvoice', { body, retries: 2 }); // opt in for a POST you know is idempotent
+await ApiClient.call('Billing', 'createInvoice', { body, retries: 1 }); // code wins over the config
 ```
 
 OAuth2 client-credential tokens are cached until shortly before they expire; concurrent calls share one token request.

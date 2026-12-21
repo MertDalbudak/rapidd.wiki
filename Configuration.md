@@ -1,6 +1,6 @@
 # Configuration
 
-Rapidd is configured through environment variables (`.env`) and `config/app.json`. Every setting has a sensible default, so the only required variable is `DATABASE_URL`.
+Every setting, with its default. You only have to set `DATABASE_URL`; in production, sign-in needs two secrets as well. Everything else is here for the day you want it different.
 
 The [setup wizard](Setup) shows and edits all of them on first start. The env file is `.env`, or
 the path in `ENV_FILE` (set in the real environment; the Docker image uses `/app/data/.env` on a
@@ -20,8 +20,9 @@ The groups below follow `.env.example` and the setup wizard: the same sections, 
 | `HOST` | `0.0.0.0` | Server bind address |
 | `PORT` | `3000` | Server port |
 | `PUBLIC_URL` | derived per request (development only) | Externally visible base URL of the API — OIDC callback URLs. **Required in production for SSO login** |
-| `TRUST_PROXY` | `true` | Which proxies may set `X-Forwarded-*` — the client IP of rate limits and logs. Their addresses: IPs, CIDRs and the names `private` (this machine and private networks), `cloudflare` (Cloudflare's servers), `loopback`, `linklocal`, `uniquelocal` (`10.0.0.0/8,127.0.0.1`). Or a hop count: `1` trusts one proxy at a private address, `1,203.0.113.0/24` one at those addresses (Fastify trusts a hop only from a proxy address, so a client reaching the server directly cannot set its IP). Behind Cloudflare: `private,cloudflare` — see [Deployment](Deployment#behind-cloudflare). `true` trusts every proxy, `false` none. Set it explicitly in production — trusting everyone lets clients spoof their IP |
+| `TRUST_PROXY` | `true` | Which proxies may set `X-Forwarded-*` — the client IP of rate limits and logs. Their addresses: IPs, CIDRs and the names `private` (this machine and private networks), `cloudflare` (Cloudflare's servers), `loopback`, `linklocal`, `uniquelocal` (`10.0.0.0/8,127.0.0.1`). Or a hop count: `1` trusts one proxy at a private address, `1,203.0.113.0/24` one at those addresses (Fastify trusts a hop only from a proxy address, so a client reaching the server directly cannot set its IP). Behind Cloudflare: `private,cloudflare` — see [Deployment](Deployment-&-Production#behind-cloudflare). `true` trusts every proxy, `false` none. Set it explicitly in production — trusting everyone lets clients spoof their IP |
 | `BODY_LIMIT` | `1048576` | Max request body size in bytes |
+| `RECEIVE_TIMEOUT_MS` | `300000` | How long a client may take to send a request, body included. Raise it for large uploads over slow connections; `0` sets no limit |
 | `REQUEST_ID_HEADER` | `x-request-id` | Incoming header whose (validated) value becomes the request id |
 
 #### Health & shutdown
@@ -78,8 +79,8 @@ Redis is optional. When neither `REDIS_URL` nor `REDIS_HOST` is set, rate limiti
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ACL_DEFAULT` | `allow` | Models without an entry in `src/config/acl.ts`: `allow` (unrestricted) or `deny` |
-| `RLS_ENABLED` | auto (`true` for PostgreSQL, `false` for MySQL) | Override auto-detection |
-| `RLS_NAMESPACE` | `app` | Namespace prefix for SQL session variables |
+| `RLS_ENABLED` | `true` on PostgreSQL | `false` turns row-level security off. MySQL and MariaDB have none |
+| `RLS_NAMESPACE` | `app` | Namespace of the RLS variables (`app.current_user_id`) |
 
 RLS variables are configured in `src/config/rls.ts` — not via environment variables. See [Row-Level Security](Row‐Level-Security-(RLS)) for details.
 
@@ -123,7 +124,7 @@ Calls made with [ApiClient](ApiClient) to the services in `config/app.json`.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `REQUEST_TIMEOUT` | `10000` | Default timeout in ms for ApiClient requests |
-| `API_MAX_RETRIES` | `2` | Default retry count for idempotent ApiClient requests (POST/PATCH are not retried unless asked) |
+| `API_MAX_RETRIES` | `2` | Default retry count for ApiClient requests — every method; `"retry": false` on a service or endpoint in `config/app.json` turns retries off there, a `retries` count in code wins |
 
 ### Operations
 
@@ -201,8 +202,7 @@ For users from LDAP, OpenID Connect and WebDAV.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AUTH_LINK` | `email` | How external identities link to user rows: `email`, `username`, `subject`, `<field>:<attribute>`, or `false` |
-| `AUTH_ROLE_MAP` / `AUTH_DEFAULT_ROLE` | (none) | JSON map of IdP groups/roles to app roles, for users without a user-table row |
+| `AUTH_LINK` | `email` | How external identities link to user rows: `email`, `username`, `subject`, `<field>:<attribute>`, or `false` — without a row, users are their claims (`id`, `email`, `name`, `groups`, `roles`) |
 
 #### OpenID Connect / OAuth2
 
@@ -306,9 +306,9 @@ Rapidd registers Fastify plugins in this order:
 6. **Language resolution** — resolves `request.language` from cookies/headers
 7. **Request utilities** — decorates `request.model` and `request.parseListQuery()`
 8. **Response utilities** — decorates `reply.sendList()`, `reply.sendError()`, `reply.handleError()`, `reply.sendResponse()`, and `request.getTranslation()`
-9. **Authentication** — providers, sessions, auth routes
-10. **RLS context** — sets row-level security variables per-request
-11. **Rate limiting** (optional) — Redis-backed with memory fallback
+9. **Rate limiting** (optional) — before sign-in, so a refused request costs no password check
+10. **Authentication** — providers, sessions, auth routes
+11. **RLS context** — sets row-level security variables per-request
 12. **App plugins** — `buildApp({ plugins: [...] })` / `startServer({ plugins: [...] })`
 13. **Routes** — loaded from `routes/`
 14. **Health checks** — `/health`, `/health/ready` (unless the app defines them)

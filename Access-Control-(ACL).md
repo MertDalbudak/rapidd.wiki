@@ -1,71 +1,81 @@
 # Access Control (ACL)
 
-Rapidd provides per-model Access Control Lists (ACL) that let you control who can read, create, update, and delete records — and which fields they see and may write. The rules are enforced automatically by the Model class, in two places that work together:
+Who may see, create, change and delete which records, and which fields? You decide it in one file,
+`src/config/acl.ts`, with an entry per model. The rules apply everywhere a record can turn up: in
+lists, relations, filters and nested writes.
 
-| | `config/acl.json` — rules | `src/config/acl.ts` — code |
-|---|---|---|
-| Written by | the [setup wizard](Setup) (*Access control*), `rapidd build`, or by hand | you |
-| Expresses | per model and role: allowed or not, all / no / filtered rows, hidden and writable fields | anything — the [ACL methods](#acl-methods) below |
-| Precedence | applies to every model it lists | an entry here **takes its model over**: its rules are not used |
+A new project starts with rules that let every signed-in user do everything, with passwords and
+tokens hidden. Go through the file before you go live.
 
-## Rules: `config/acl.json`
-
-```json
-{
-    "roleField": "role",
-    "models": {
-        "post": {
-            "create": { "*": true, "guest": false },
-            "read":   { "admin": "all", "*": { "where": { "author_id": "$user.id" } } },
-            "update": { "admin": "all", "*": { "where": { "author_id": "$user.id" } } },
-            "delete": { "admin": "all" },
-            "hide":   { "*": ["internal_notes"], "admin": [] },
-            "write":  { "*": ["title", "content"], "admin": "all" }
-        }
-    }
-}
-```
-
-- Every rule maps **roles** to a value. The role is the signed-in user's `roleField` attribute
-  (default `role`); `"*"` covers every role that has no entry of its own.
-- `create`: `true` or `false`.
-- `read`, `update`, `delete`: which rows — `"all"`, `"none"`, or `{ "where": { … } }`, a Prisma
-  where. `"$user.<attribute>"` values come from the signed-in user (`$user.id`, `$user.org.id`).
-- `hide`: fields never returned (and not usable in filters or sorting).
-- `write`: the only fields the role may set — `"all"` for no restriction.
-- **Fail closed**: a missing rule, a role without an entry and without `"*"`, or a `$user`
-  attribute the user does not have grants nothing. A model with an empty rules object (`{}`)
-  is closed.
-- A file that cannot be used (invalid JSON, `"read": { "*": "some" }`) stops the API at start —
-  the setup wizard opens and shows why. Rules never fail open.
-
-`rapidd build` adds default rules for models that have none: every signed-in user may do
-everything, credential columns (password hashes, secrets, tokens, API keys) are hidden. Tighten
-them in the setup wizard, which also offers presets — own rows (`owner_id = $user.id`) with
-administrators seeing everything, everyone reads and administrators write, administrators only,
-no access.
-
-## Code: `src/config/acl.ts`
+## `src/config/acl.ts`
 
 ```typescript
 // src/config/acl.ts
 import type { AclConfig, RapiddUser } from '../types';
 
+// Your user, your data — e.g. a flag, a role column, related roles or directory groups
+const isAdmin = (user: RapiddUser) => user.is_admin === true;
+
 const acl: AclConfig = {
     model: {
-        // ACL methods per model — an entry here replaces the model's rules
+        posts: {
+            getAccessFilter: (user) => (isAdmin(user) ? true : { author_id: user.id }),
+            getUpdateFilter: (user) => (isAdmin(user) ? true : { author_id: user.id }),
+            getDeleteFilter: (user) => isAdmin(user),
+            getOmitFields: (user) => (isAdmin(user) ? [] : ['internal_notes']),
+        },
     },
 };
 
 export default acl;
 ```
 
-`rapidd build` creates the file when it is missing and never overwrites it. Use code where a
-rule is not enough — conditions on several user attributes, lookups, time-based access.
+`rapidd build` writes the file while it has no entry yet — an entry per model in which every
+user may create, read, update and delete, with credential columns (password hashes, secrets,
+tokens, API keys) hidden from responses. The user table's password column is not writable
+through the API either — it would be stored as sent, unhashed, and any user could set any
+user's. Set it in your own code (`getAuth().hashPassword()`, as the system user), or hash it in
+[model middleware](Model-Middleware#password-hashing) and make it writable for the rows a user
+may change. The user table is `DB_USER_TABLE`, else a model called `user`, `users`, `account` or
+`accounts`; its password column `DB_USER_PASSWORD_FIELD`, else one called `password`, `hash`,
+`passwd`, ... — a user table without one (sign-in through LDAP, OIDC or WebDAV only) gets no
+password rule. From then on the file is your code and is never changed; the setup wizard shows
+which models have no entry.
+
+### The user your hooks receive
+
+Every hook receives the signed-in user. Rapidd assumes nothing about it but `id` — no role
+field, no groups: they are your data, and your hooks read whatever describes access in your
+schema. `user.id` is always the user row's key, whatever its column is called (`member_id`,
+`uuid`; a composite key as `"a~b"`) — sessions, tokens and revocation are filed under it.
+
+| The user is | Comes from |
+|---|---|
+| A row of your user table (password stripped) | `local` sign-in, and LDAP / OIDC / WebDAV identities linked to a row (`AUTH_LINK`) |
+| The identity's claims: `{ id, email, name, username, groups, roles, provider }` | LDAP / OIDC / WebDAV without a user-table row — `groups` and `roles` as the directory or identity provider asserts them |
+| What `resolveUser` returns | `src/config/auth.ts` |
+| `{ id: null }` | Every request while sign-in is off (`AUTH_PROVIDERS=none`) |
+
+```typescript
+// A role column
+const isAdmin = (user: RapiddUser) => user.role === 'admin';
+// Roles in their own table — loaded with the user: startServer({ auth: { userInclude: { roles: true } } }) in main.ts
+const isAdmin = (user: RapiddUser) => (user.roles as { name: string }[] | undefined)?.some((r) => r.name === 'admin') ?? false;
+// Directory or identity-provider groups (users without a user-table row)
+const isAdmin = (user: RapiddUser) => (user.groups as string[] | undefined)?.includes('CN=App Admins,OU=Groups,DC=corp,DC=example') ?? false;
+```
+
+> While sign-in is off, `user.id` is `null` — an ownership filter such as `{ author_id: user.id }`
+> would match rows whose owner IS NULL. Return `false` (or a filter that matches nothing) for
+> such requests.
+
+> A filter with an `undefined` value — usually an attribute the user doesn't have, like
+> `{ owner_id: user.uid }` — **denies** and is logged. Prisma ignores undefined conditions, so
+> it would otherwise match every row.
 
 ### Models without an entry: `ACL_DEFAULT`
 
-By default a model that has neither rules nor code is **unrestricted** for every authenticated user (fail-open, Rapidd's historical behavior). For new tables to stay closed until someone writes their rules, set (the setup wizard calls it *Models without rules: Closed*):
+By default a model without an entry is **unrestricted** for every authenticated user (fail-open, Rapidd's historical behavior). For new tables to stay closed until someone writes their entry, set:
 
 ```env
 ACL_DEFAULT=deny
@@ -74,8 +84,13 @@ ACL_DEFAULT=deny
 Models without an entry then deny create, read, update and delete — and are skipped when included as relations — for every user except the [system user](#the-system-user). Either way, the startup log lists the models that have no entry:
 
 ```
-[WARN] ACL: 2 model(s) have no ACL entry and are UNRESTRICTED for every authenticated user: session, user_email_verification. Add access rules in the setup wizard (config/acl.json) or src/config/acl.ts, or set ACL_DEFAULT=deny.
+[WARN] ACL: 2 model(s) have no ACL entry and are UNRESTRICTED for every authenticated user: session, user_email_verification. Add access control in src/config/acl.ts, or set ACL_DEFAULT=deny.
 ```
+
+### Fail closed
+
+An `acl.ts` that does not load (a syntax error, a broken import) stops the API at start —
+access control never silently disappears.
 
 ## ACL Methods
 
@@ -90,13 +105,13 @@ Each model can define up to six ACL methods:
 | `getOmitFields` | Fields hidden from responses **and** from filtering/sorting | Every response (including relations) |
 | `getWritableFields` | Whitelist of fields a user may write | Every `create()` / `update()` — see below |
 
-All methods receive the current `RapiddUser` object:
+A missing method allows everything it controls. All methods receive the current user
+([above](#the-user-your-hooks-receive)):
 
 ```typescript
 interface RapiddUser {
-    id: string | number;
-    role: string;
-    [key: string]: unknown; // Any additional user fields
+    id: string | number | null;
+    [key: string]: unknown; // Your user's attributes
 }
 ```
 
@@ -120,7 +135,7 @@ const acl: AclConfig = {
         // Users can only see their own records
         orders: {
             getAccessFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { userId: user.id };
             },
         },
@@ -128,7 +143,7 @@ const acl: AclConfig = {
         // Only admins can see user records
         users: {
             getAccessFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 // Regular users can only see themselves
                 return { id: user.id };
             },
@@ -137,7 +152,7 @@ const acl: AclConfig = {
         // Company-scoped access
         projects: {
             getAccessFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { companyId: user.companyId };
             },
         },
@@ -145,7 +160,7 @@ const acl: AclConfig = {
         // Block all access for non-admins
         auditLogs: {
             getAccessFilter: (user) => {
-                return user.role === 'admin';
+                return isAdmin(user);
             },
         },
     },
@@ -198,22 +213,22 @@ const acl: AclConfig = {
     model: {
         posts: {
             canCreate: (user, data) => {
-                // Only authenticated users can create posts
-                return user.role !== 'guest';
+                // Signed-in users only — anonymous requests (sign-in off) have no id
+                return user.id != null;
             },
         },
 
         companies: {
             canCreate: (user, data) => {
                 // Only admins can create companies
-                return user.role === 'admin';
+                return isAdmin(user);
             },
         },
 
         comments: {
             canCreate: (user, data) => {
                 // Users can create comments, but the data must include their userId
-                return data?.userId === user.id || user.role === 'admin';
+                return data?.userId === user.id || isAdmin(user);
             },
         },
     },
@@ -241,7 +256,7 @@ const acl: AclConfig = {
     model: {
         posts: {
             getUpdateFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 // Users can only update their own posts
                 return { authorId: user.id };
             },
@@ -249,7 +264,7 @@ const acl: AclConfig = {
 
         users: {
             getUpdateFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 // Users can only update themselves
                 return { id: user.id };
             },
@@ -258,7 +273,13 @@ const acl: AclConfig = {
 };
 ```
 
-The filter is added to the Prisma `update()` `where` clause. If no matching record is found (user doesn't own it), Prisma throws an error that Rapidd catches and returns as 403.
+The filter is added to the Prisma `update()` `where` clause. A record the filter leaves out (the user doesn't own it) answers `403 no_permission_to_update`; one that doesn't exist, `404 record_not_found`.
+
+The filter decides **which rows** an update may change — not the **values** it writes. A user who
+may update a row of their tenant may also set its `tenant_id` to another tenant. Keep such
+columns fixed: leave them out of `getWritableFields` where only creates need them, or refuse the
+change in a before-update hook ([Model Middleware](Model-Middleware)). On PostgreSQL, a
+row-level security policy's `WITH CHECK` refuses it in the database.
 
 ## getDeleteFilter
 
@@ -271,7 +292,7 @@ const acl: AclConfig = {
     model: {
         posts: {
             getDeleteFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { authorId: user.id };
             },
         },
@@ -299,7 +320,7 @@ const acl: AclConfig = {
     model: {
         users: {
             getOmitFields: (user) => {
-                if (user.role === 'admin') return [];
+                if (isAdmin(user)) return [];
 
                 // Hide sensitive fields from non-admins
                 return ['password', 'passwordHash', 'ssn', 'balance'];
@@ -308,7 +329,7 @@ const acl: AclConfig = {
 
         orders: {
             getOmitFields: (user) => {
-                if (user.role === 'admin') return [];
+                if (isAdmin(user)) return [];
                 // Hide internal fields
                 return ['internalNotes', 'costPrice', 'margin'];
             },
@@ -376,7 +397,7 @@ const acl: AclConfig = {
     model: {
         users: {
             getWritableFields: (user) => {
-                if (user.role === 'admin') return null;      // admins write anything
+                if (isAdmin(user)) return null;      // admins write anything
                 return ['name', 'email', 'avatar'];          // users only these
             },
         },
@@ -384,10 +405,10 @@ const acl: AclConfig = {
 };
 ```
 
-A request like `PATCH /api/v1/users/1` with `{ "name": "X", "role": "admin" }` from a
-non-admin returns `403 fields_not_writable` with `data.fields = ["role"]`. The whitelist
+A request like `PATCH /api/v1/users/1` with `{ "name": "X", "is_admin": true }` from a
+non-admin returns `403 fields_not_writable` with `data.fields = ["is_admin"]`. The whitelist
 also applies to nested relation write payloads, and identifier fields (PKs/FKs used to
-address records) are always allowed. The `application` role bypasses the whitelist.
+address records) are always allowed. The [system user](#the-system-user) bypasses the whitelist.
 
 > Because internal code strips rather than rejects, enforce field-level rules that must
 > block clients at the REST edge (which `strictWrites` handles automatically for generated routes).
@@ -407,18 +428,18 @@ Create one with `createSystemUser()`:
 ```typescript
 import { createSystemUser } from './src/core/user';
 
-// Identity-less: id and role both default to null (no fabricated values).
+// Identity-less: id defaults to null (no fabricated value).
 const model = new Users({ user: createSystemUser() });
-// Override only for auditing/logging:
-const auditing = new Users({ user: createSystemUser({ id: 1, role: 'cron' }) });
+// Attributes only for auditing/logging:
+const auditing = new Users({ user: createSystemUser({ id: 1, job: 'cron' }) });
 ```
 
 Constructing a model with no `user` at all yields the same system user, so internal calls
 are simply `new Users()`.
 
-The bypass is keyed off an internal, **non-forgeable symbol marker** — not a role string.
+The bypass is keyed off an internal, **non-forgeable symbol marker** — not an attribute.
 A request body or auth token can never set it, so a client cannot escalate to a system
-user by controlling their `role`. (Earlier versions used `role === 'application'`, which
+user by controlling any of their data. (Earlier versions used `role === 'application'`, which
 was both a magic value that might not exist in your schema and forgeable — that convention
 has been removed.)
 
@@ -432,14 +453,15 @@ order:
 3. the framework **system user** (bypasses ACL).
 
 Define a default in `src/config/user.ts` when unauthenticated/internal calls should act
-as a concrete identity with **your** schema's id type and a valid role:
+as a concrete identity — **your** schema's id type, and whatever attributes your
+`src/config/acl.ts` reads:
 
 ```typescript
 // src/config/user.ts
 import type { RapiddUser } from '../types';
 
 // A real identity — goes through ACL as this user:
-const defaultUser: RapiddUser | null = { id: 1, role: 'guest' };
+const defaultUser: RapiddUser | null = { id: 1 };
 
 // Or return null to fall back to the ACL-bypassing system user (the default).
 export default defaultUser;
@@ -458,24 +480,24 @@ const acl: AclConfig = {
     model: {
         users: {
             getAccessFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { id: user.id }; // Users see only themselves
             },
-            canCreate: (user) => user.role === 'admin',
+            canCreate: (user) => isAdmin(user),
             getUpdateFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { id: user.id }; // Users edit only themselves
             },
-            getDeleteFilter: (user) => user.role === 'admin',
+            getDeleteFilter: (user) => isAdmin(user),
             getOmitFields: (user) => {
-                if (user.role === 'admin') return [];
+                if (isAdmin(user)) return [];
                 return ['password', 'resetToken', 'loginAttempts'];
             },
         },
 
         posts: {
             getAccessFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 // Users see published posts + their own drafts
                 return {
                     OR: [
@@ -484,13 +506,13 @@ const acl: AclConfig = {
                     ],
                 };
             },
-            canCreate: (user) => user.role !== 'guest',
+            canCreate: (user) => user.id != null,
             getUpdateFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { authorId: user.id };
             },
             getDeleteFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { authorId: user.id };
             },
         },
@@ -499,11 +521,11 @@ const acl: AclConfig = {
             getAccessFilter: () => true, // Everyone can see comments
             canCreate: (user) => !!user.id, // Must be logged in
             getUpdateFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { userId: user.id };
             },
             getDeleteFilter: (user) => {
-                if (user.role === 'admin') return true;
+                if (isAdmin(user)) return true;
                 return { userId: user.id };
             },
         },
@@ -538,7 +560,34 @@ For **required** to-one relations Prisma can't filter the include, so a row-leve
 filter can't be enforced there — only `getOmitFields` applies (a one-time warning is logged
 so the gap is visible). Enforce required-to-one row rules via the parent's access filter or middleware.
 
+The related model's filter applies as it is — including conditions that go through the
+relation back to the parent: a comment rule `{ post: { authorId: user.id } }` also limits the
+comments of `GET /posts?include=comments`.
+
 If ACL returns `false` for a related model, that relation is silently excluded from the include.
+The same holds for a relation named in `fields=`, alone (`fields=id,author`) or with its fields
+(`fields=id,author.name`).
+
+**Filters and sorts through a relation** (`q=posts.title=%x%`, `sort=author.name`) see only the
+related rows the user may read — a filter can't probe rows the rule hides. A model the rule
+denies (`false`) can't be filtered or sorted through: `403 field_not_filterable`. A sort is the
+exception for a model the rule restricts: Prisma takes no filter in `orderBy`, so
+`sort=comments._count` counts all comments.
+A foreign key in a write payload (`{ categoryId: 3 }`) links only to a row the user may read
+in that model: a filter narrows the link, `false` refuses it with `403 no_permission`. The same
+holds inside nested writes (`{ orders: [{ customerId: 3 }] }`), and for a composite foreign key,
+which is sent with all its columns (`400 incomplete_foreign_key` otherwise) — a column it shares
+with another foreign key (a `tenant_id`) is taken from the parent in a nested write, or from the
+row's key in an update. In a nested write, the foreign key back to the parent is the nesting's:
+a client's copy of it is ignored.
+
+**Linking rows moves them.** A nested item that names only an existing row
+(`PATCH /posts/2 { comments: [{ id: 9 }] }`) links it to this parent — which rewrites the row's
+foreign key: it must be readable **and** updatable for the user (`403 no_permission_to_update`
+otherwise). So must the linked rows of raw `connect` / `set` / `disconnect` on such relations.
+Links of an implicit many-to-many are rows of their own — readable is enough there. A plain
+object for a to-one relation (`{ project: { name: 'x' } }`) updates the linked row under its
+update rule.
 
 ### Raw Prisma nested writes
 
@@ -547,7 +596,7 @@ to the **related** model's ACL just the same:
 
 | Operation | Checked against |
 |-----------|-----------------|
-| `connect`, `set`, `disconnect`, `connectOrCreate.where` | `getAccessFilter` — you can only link records you can read |
+| `connect`, `set`, `disconnect`, `connectOrCreate.where` | `getAccessFilter` — you can only link records you can read; where the foreign key is on the linked rows (list relations, the other side of a to-one), `getUpdateFilter` too — linking rewrites them |
 | `create`, `createMany`, `connectOrCreate.create`, `upsert.create` | `canCreate`, plus omit / writable field stripping |
 | `update`, `updateMany`, `upsert` | `getUpdateFilter`, plus field stripping |
 | `delete`, `deleteMany` | `getDeleteFilter` — `{ tags: { deleteMany: {} } }` deletes only what the user may delete |
@@ -581,12 +630,15 @@ See [Row-Level Security](Row‐Level-Security-(RLS)) for details on setting up R
 ## Limitations
 
 - **Required to-one relation includes** - Row-level access filters can't be enforced on required to-one includes (a Prisma limitation); `getOmitFields` still applies. See "ACL on Relations" above
-- **Static at load time** - ACL config is loaded once when the server starts. Changes require a restart. If the config fails to load, ACL fails open (empty config = no restrictions) and logs an error — verify it loads in your environment
+- **Rules select rows, not values** - `getUpdateFilter` decides which rows an update may change, not what it writes into them (see [getUpdateFilter](#getupdatefilter))
+- **Sorts through a restricted relation** count all its rows (Prisma has no filter in `orderBy`)
+- **Raw nested `updateMany` / `deleteMany` under a rule through a relation** (`{ post: { authorId: user.id } }`) fail closed with 400 — Prisma's nested `where` takes the row's own columns only. Update or delete those rows through their model's own route
+- **Static at load time** - `src/config/acl.ts` is loaded once when the server starts. Changes require a restart. If it fails to load, the API does not start
 
 ## Best Practices
 
 1. **Start with the most restrictive access** and open up as needed
-2. **Always check `user.role`** before returning complex filters — admins should usually get `true`
+2. **Decide privileged access first** (e.g. `if (isAdmin(user)) return true;`) before building filters
 3. **Use `getOmitFields` for sensitive data** rather than relying on clients not to read it
-4. **Test ACL rules with different user roles** — a common mistake is returning `undefined` instead of `true` or `{}`, which results in no access
+4. **Test access control with different kinds of users** and **return explicitly for every user** — a filter hook that returns `undefined` applies no filter (all rows), while `canCreate` returning `undefined` denies
 5. **Keep ACL pure** — don't perform async operations or database calls in ACL methods. They run on every request and must be fast

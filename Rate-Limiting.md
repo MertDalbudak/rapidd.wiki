@@ -1,10 +1,12 @@
 # Rate Limiting
 
-Rapidd includes a rate limiter that supports Redis (for production) with automatic fallback to in-memory storage. Rate limiting is enabled by default in production and can be configured per-path.
+Limits protect your API from password guessing, runaway clients and overload. Sensible ones are already active in production, so there is nothing you have to do. This page is for when they don't fit: stricter for one path, looser for another, or off.
+
+It counts in memory, or in Redis if you have several instances.
 
 ## How It Works
 
-- Rate limits are enforced **per IP address + scope**. A scope is a matching entry in
+- Rate limits are enforced **per IP address + scope** (IPv6: per /64 network — one connection has 2^64 addresses). A scope is a matching entry in
   `config/rate-limit.json` (which governs that path and everything beneath it), or a single
   shared bucket for every path that matches no entry — see [How paths match](#how-paths-match)
 - Redis uses a sliding window; the in-memory fallback uses a fixed window
@@ -123,6 +125,35 @@ limited at all**, and only errors count toward the cap.
 
 > The `X-RateLimit-Remaining` header is computed before the handler runs, so on a path using this
 > flag it reflects the pre-refund count and may under-report what's actually left.
+
+### Failed authentication — the `401` rule
+
+Requests answered `401` have a rule of their own, on top of their path's limit: failed Basic
+authentication on any route, and missing, invalid or expired tokens. The key is the status, not a path:
+
+```json
+{
+    "401": {
+        "maxRequests": 100,
+        "windowMs": 900000
+    }
+}
+```
+
+100 per 15 minutes and client is also the default without the entry. Once a client has used it up:
+
+- **Basic credentials are refused with `429` before the password is checked** — on every route,
+  also those that answer without a user. Guesses sent in parallel don't learn which one was right.
+- Requests that would be answered `401` are answered `429`, with `Retry-After`.
+- Requests with a valid token or cookie are served as before.
+
+A path with a failures-only rule of its own — `/auth/login` as shipped — keeps to that rule; its
+401s don't count here. Without one, `/auth/login` comes under this rule. When the directory behind a
+Basic login (LDAP, WebDAV) is unreachable, the attempt isn't counted. Users behind one address share
+this budget as they share every other — raise it where many of them call the API without a session.
+
+In a route of your own that checks a password, `fastify.unauthorizedLimit?.check(request, reply)`
+before the check does the same.
 
 ## Response Headers
 

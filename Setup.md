@@ -2,8 +2,9 @@
 
 Rapidd configures itself in the browser. The setup wizard shows every setting the API reads and
 where its value comes from, tests connections, turns the database into a data model and generated
-code, creates the first user, and edits access rules, row-level security, rate limits and the
-external services your app calls — then starts the API.
+code, creates the first user, and edits row-level security, rate limits and the external
+services your app calls — then starts the API. Access control is code (`src/config/acl.ts`):
+the wizard generates a starting point and shows which models have no entry.
 
 - [When it opens](#when-it-opens)
 - [The pages](#the-pages)
@@ -24,7 +25,7 @@ external services your app calls — then starts the API.
 | JWT secrets missing in production (with auth enabled) | `NODE_ENV=production` without `JWT_SECRET` |
 | A broken identity provider configuration | `AUTH_PROVIDERS=ldap` without `LDAP_URL` |
 | An unknown `API_TIMEZONE` | `API_TIMEZONE=Mars/Base` |
-| `config/acl.json` or `config/rls.json` that cannot be used | invalid JSON, `"read": { "*": "some" }` |
+| A `config/rls.json` that cannot be used | invalid JSON |
 
 These are exactly the problems that already stop the API — a deployment that starts now is never
 sent into setup by a stricter rule. The console prints why and how to open the wizard:
@@ -45,8 +46,8 @@ When you finish, the API starts **in the same process, on the same port** — no
 npm run setup
 ```
 
-serves the wizard whether or not the API could start — to change access rules, services, rate
-limits or any setting of a configured project. Finishing saves and ends the command (it does
+serves the wizard whether or not the API could start — to change services, rate limits or any
+setting of a configured project. Finishing saves and ends the command (it does
 not start the API — `npm run dev` / `npm start` do), even while something the API needs is
 still missing: the console and the last page say what. Stop a running API first, or use another
 port (`PORT=3001 npm run setup`). In the Docker image: `docker run … <image> setup`
@@ -68,11 +69,10 @@ port (`PORT=3001 npm run setup`). In the Docker image: `docker run … <image> s
 |------|--------------|
 | **Overview** | Why the API cannot start, with a link to the fix; key figures; the setup steps and their state |
 | **Database** | The connection string (and the admin connection for sign-in), a connection test with server version and tables; Redis, folded until you set it up |
-| **Data model & API** | The schema's actions — read it from the database, create tables, apply migrations, generate the Prisma client — and every model with its generated model class, REST route and access rules. Select models and generate model classes, routes and default access rules for them. Rename relations (see [Relation names](#relation-names)) |
-| **Sign-in** | Identity providers (local, LDAP / Active Directory, OpenID Connect, WebDAV), tokens, sessions, transport, the user table, role mapping — with connection tests and an optional test sign-in |
+| **Data model & API** | The schema's actions — read it from the database, create tables, apply migrations, generate the Prisma client — and every model with its generated model class, REST route and whether `src/config/acl.ts` has an entry for it (with a warning when credential columns would be returned). Select models and generate model classes, routes and `src/config/acl.ts` (while it has no entries). Rename relations (see [Relation names](#relation-names)), and add the indexes lookups lack (see [Indexes](#indexes)) |
+| **Sign-in** | Identity providers (local, LDAP / Active Directory, OpenID Connect, SAML, WebDAV), tokens, sessions, transport, the user table, how external identities become users — with connection tests and an optional test sign-in. SAML: upload the identity provider's metadata (or give its URL), see what it says — entity id, sign-on URL, certificates and their expiry — and the values to register this API there, with its metadata to download (see [SAML](#saml)) |
 | **First user** | The first account of the user table; the form follows the schema |
-| **Access control** | Per model and role: create, which rows to read / update / delete (all, none, or a filter such as `user_id = $user.id`), hidden and writable fields; presets (own rows, read-only, administrators only, …); what happens to models without rules (`ACL_DEFAULT`). Models defined in `src/config/acl.ts` are shown read-only. See [Access Control](Access-Control) |
-| **Row-level security** | PostgreSQL: whether policies can work (is the API's role a superuser, does it own the tables, can sign-in bypass them), the session variables the API sets (`config/rls.json`), every table with its policies — and a policy builder that previews the SQL before it runs. See [Row-Level Security](Row-Level-Security) |
+| **Row-level security** | PostgreSQL: whether policies can work (is the API's role a superuser, does it own the tables, can sign-in bypass them), the session variables the API sets (`config/rls.json`), every table with its policies — and a policy builder that previews the SQL before it runs. See [Row-Level Security](Row‐Level-Security-(RLS)) |
 | **Rate limits** | The default limit and rules per path, with suggestions from your routes and a check which rule applies to a path. See [Rate Limiting](Rate-Limiting) |
 | **Services** | The external APIs your app calls with `ApiClient`: base URL, authorization (credentials stay in the environment as `${NAME}`), default headers and parameters, endpoints — and a test call per endpoint. See [ApiClient](ApiClient) |
 | **Environment** | Every variable of the env file, by group, searchable, with defaults, help, source and validation |
@@ -86,12 +86,13 @@ env-file value would be ignored, so the wizard does not pretend to change them.
 Settings and config files are **staged in the browser** until *Review & start* — the bar at the
 bottom counts what is unsaved, and leaving the page asks first. Saving validates everything
 first and writes nothing while one value or file is invalid: the env file, `config/app.json`,
-`config/rate-limit.json`, `config/acl.json` and `config/rls.json` are written together.
+`config/rate-limit.json`, `config/rls.json` and an uploaded `config/saml-idp-metadata.xml` are
+written together.
 
 Two kinds of work happen right away, because they act on the database or the code: the schema
-actions, relation renames and code generation (*Data model & API*), and row-level security
-changes (*Row-level security* — each one shows its SQL and asks first). Generating code never
-overwrites a file.
+actions, relation renames, indexes and code generation (*Data model & API*), and row-level
+security changes (*Row-level security* — each one shows its SQL and asks first). Generating code
+never overwrites a file.
 
 ## Relation names
 
@@ -108,9 +109,59 @@ to-one relation (`manager_id` → `manager`), from the related model for the oth
 
 Renaming rewrites the field names in `prisma/schema.prisma` (formatted, validated, the previous
 version kept as `schema.prisma.bak`) and generates the Prisma client. The database does not
-change, nor does generated code. Access rules that use a renamed relation are updated in the
-staged `config/acl.json` — save them under *Review & start*. Requests and your own code that use
-an old name have to change: an unknown name is a `400 relation_not_exist`.
+change, nor does generated code. Requests and your own code that use an old name — including
+`src/config/acl.ts` — have to change: an unknown name is a `400 relation_not_exist`.
+
+## Indexes
+
+A lookup without an index reads the whole table — fine for a hundred rows, slow and heavy for a
+million. *Data model & API* checks the lookups the API makes and shows a notice when some lack
+one; *Indexes* in the toolbar opens the same review any time:
+
+| Lookup | Why the API makes it |
+|--------|----------------------|
+| Foreign keys | `include=` and nested routes (`/posts/:id/comments`) find the related rows by them, and deleting a row checks the rows that reference it. PostgreSQL does not index foreign keys by itself — this is the usual gap, e.g. the second column of a join table's key. MySQL and MariaDB do, unless `relationMode = "prisma"` leaves the foreign keys out |
+| Access filters | The columns `src/config/acl.ts` filters every read by — found by asking `getAccessFilter` for a regular user (the user table's columns with placeholder values, flags off). Flags and enums get no index of their own: too few distinct values |
+| Sign-in | The user table's identifier columns (password sign-in), and the column LDAP, OIDC and WebDAV identities link by (`AUTH_LINK`). On PostgreSQL an email link compares case-insensitively, which no plain index serves — a note says so |
+
+A lookup counts as served when an index starts with its columns — in the schema (`@id`,
+`@unique`, `@@index`, `@@unique`) or, when the database can be read, in the database itself,
+which then decides: an index the schema lists but the database lacks is listed too. With the
+database readable, each row shows the table's estimated size and, on PostgreSQL, how often it was
+read in full; larger tables come first.
+
+The SQL is Prisma's own — `prisma migrate diff` from the schema to the schema with the index —
+so the names are Prisma's (`posts_author_id_idx`) and the database, the schema and the
+migrations stay in step. Adding them:
+
+- **With `prisma/migrations`:** a migration (`<timestamp>_add_indexes`) of that SQL, deployed
+  with `prisma migrate deploy` (with any other pending migration), and `@@index` lines in the
+  schema. An index the schema lists but the database lacks is not offered — apply the migrations.
+- **Without:** built in the database — on PostgreSQL with `CREATE INDEX CONCURRENTLY`, one at a
+  time, so reads and writes go on while a large table is indexed (a failed build's invalid index
+  is dropped again); MySQL and MariaDB build online anyway — then the `@@index` lines go into the
+  schema. With `DATABASE_URL_ADMIN` when set: an index needs the table's owner.
+
+Either way the schema is formatted, validated and written with the previous version kept as
+`schema.prisma.bak`, and the Prisma client is generated.
+
+## SAML
+
+With `saml` among the identity providers, *Sign-in* has a SAML section:
+
+- **The identity provider's metadata** — its URL (https; the API reads it again daily, so
+  certificate rollovers need nothing), or the file: *Upload metadata file* stages it as
+  `config/saml-idp-metadata.xml`, checked before it can be saved (XML, an identity provider, a
+  sign-on endpoint for the HTTP-Redirect binding). What it says is shown: the IdP's entity id, its
+  sign-on URL, its signing certificates with their expiry — and whether it asks for signed
+  requests.
+- **This API at the identity provider** — the entity id and assertion consumer URL to register
+  (from `PUBLIC_URL`), with copy buttons, and this API's metadata to download for IdPs that import
+  it.
+- **Test connection** checks it all with the unsaved settings — the uploaded file included.
+
+The SAML library is optional: the section says so when `@node-saml/node-saml` is not installed.
+See [Authentication → SAML 2.0](Authentication#saml-20).
 
 ## Trusted proxies and Cloudflare
 
@@ -126,7 +177,7 @@ server) or, in production, trusts every proxy, the field proposes `private,cloud
 *Review & start* lists it. While `TRUST_PROXY` is unset the proposal is filled in (marked
 *Suggested*, saved with the setup); cleared, it stays cleared for the run. A proxy on the machine
 that replaces `X-Forwarded-For` instead of adding to it is pointed out too. See
-[Deployment](Deployment#behind-cloudflare).
+[Deployment](Deployment-&-Production#behind-cloudflare).
 
 ## JSON columns on MariaDB
 
@@ -151,10 +202,13 @@ A fresh schema (no models yet) follows the database: its datasource provider swi
 for a MySQL / MariaDB URL. A schema with models for another database is a real mismatch and is
 reported instead.
 
-Code is generated per component (`--only model`, `--only route`) for the selected models; the
-default access rules are added to the staged `config/acl.json` instead, so the build never
-changes rules behind your back. An older `@rapidd/build` that takes one model per run is driven
+Code is generated per component (`--only model`, `--only route`, `--only acl`) for the selected
+models. `src/config/acl.ts` is only written while it has no entry — once it has, it is your code
+and the build leaves it alone. An older `@rapidd/build` that takes one model per run is driven
 model by model.
+
+Indexes are only ever added — never dropped or changed — and only the `CREATE INDEX` statements
+Prisma generates for them run: a diff with anything else is refused.
 
 Row-level security changes run with `DATABASE_URL_ADMIN` when set (changing a table's security
 needs its owner), in one transaction. Their SQL is generated on the server from names checked
@@ -173,7 +227,7 @@ The first user can only be created while the user table is **empty**.
   under their `# ── Section` heading inside their `# ══ GROUP` banner, created where
   `.env.example` has them when missing — a wizard-written file has the same structure.
 - Values are quoted only as far as needed, so `dotenv` reads back exactly what you entered
-  (JSON role maps, passwords with `#` or quotes, multi-line keys).
+  (passwords with `#` or quotes, filters with quotes, multi-line keys).
 - The real environment always wins over the file (dotenv's rule) — the wizard tells you when a
   setting is set there.
 
@@ -187,7 +241,7 @@ docker run -p 3000:3000 -v my-api-data:/app/data my-api
 docker logs <container>          # shows the wizard link with its setup password
 ```
 
-Put `config/` on a volume too when you edit access rules, services or rate limits in a container
+Put `config/` on a volume too when you edit services, rate limits or RLS variables in a container
 — or bake the files into the image.
 
 While the wizard runs, `/health` answers `200 {"status":"setup"}` (the container is alive) and

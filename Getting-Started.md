@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide walks you through setting up a new Rapidd project from an existing database.
+From an empty folder to a running API. Three commands and a page in your browser.
 
 ## Prerequisites
 
@@ -9,7 +9,8 @@ This guide walks you through setting up a new Rapidd project from an existing da
   which uses `require(esm)` — unflagged only from Node 22.12; older 22.x patch releases won't
   run Prisma's client.
 - **PostgreSQL** or **MySQL/MariaDB** database
-- An existing database with tables (Rapidd reads your schema, it doesn't create it)
+- Tables in it, or none yet: Rapidd reads an existing database, or creates the tables from a schema
+  you write
 
 ## Installation
 
@@ -73,6 +74,10 @@ DATABASE_URL="mysql://user:password@localhost:3306/mydb"
 > **Prisma 7 note:** the connection URL lives in `prisma.config.ts` (already wired to
 > `env("DATABASE_URL")`), and the `datasource` block in `prisma/schema.prisma` has only a
 > `provider` — no `url` line. `prisma db pull` produces the correct format automatically.
+>
+> **MySQL / MariaDB by hand:** the project starts with `provider = "postgresql"` in
+> `prisma/schema.prisma`; set it to `"mysql"` before `prisma db pull`, which otherwise stops with
+> P1013. The setup wizard switches it for you.
 
 ### 2. Pull your database schema
 
@@ -137,8 +142,9 @@ my-project/
   src/
     config/
       acl.ts                # Access control rules (edit this)
-      middleware.ts          # CRUD hooks (edit this)
       rls.ts                # RLS context function (edit this)
+    middleware/
+      model.ts              # CRUD hooks (edit this; import it in main.ts)
     models/
       Users.ts              # Generated model subclass
       Posts.ts              # Generated model subclass
@@ -161,7 +167,7 @@ my-project/
     de_DE.json              # German translations
     ...
   config/
-    app.json                # Services, email configs, languages
+    app.json                # Other systems you call, languages
   .env                      # Environment variables
   main.ts                   # Entry point
   package.json
@@ -177,10 +183,10 @@ Rapidd reads your Prisma schema and automatically configures:
 | **User table** | Tables named `users`, `user`, `accounts`, etc. |
 | **Password field** | Fields named `password`, `hash`, `passwd`, `passwordHash` |
 | **Identifier fields** | Unique string fields like `email`, `username` |
-| **Primary keys** | `@id` or `@@id` in Prisma schema (including composite) |
+| **Keys** | `@id` / `@@id` — or a model's `@unique` / `@@unique` when it has none; composite keys of any length (`a~b~c` in URLs) |
 | **Relations** | Prisma `@relation` directives |
 | **Database provider** | From `DATABASE_URL` prefix (`postgresql://` or `mysql://`) |
-| **RLS support** | Auto-enabled for PostgreSQL, disabled for MySQL |
+| **RLS support** | PostgreSQL: on. MySQL and MariaDB have no row-level security |
 
 ## Quick Test
 
@@ -219,7 +225,7 @@ curl -X POST http://localhost:3000/auth/login \
 Response:
 ```json
 {
-  "user": { "id": 1, "name": "John", "email": "john@example.com", "role": "user" },
+  "user": { "id": 1, "name": "John", "email": "john@example.com" },
   "accessToken": "eyJhbG...",
   "refreshToken": "eyJhbG..."
 }
@@ -267,10 +273,14 @@ import { initializeDMMF, disconnectAll } from './src/core/prisma';
 import { createSystemUser } from './src/core/user';
 import { Users } from './src/models/Users';
 
-await initializeDMMF();                 // required before any model op in a script
-const admin = { user: createSystemUser() };  // bypasses ACL for trusted internal work
-await new Users(admin).create({ /* ... */ });
-await disconnectAll();
+async function main() {
+    await initializeDMMF();                 // required before any model op in a script
+    const admin = { user: createSystemUser() };  // bypasses ACL for trusted internal work
+    await new Users(admin).create({ /* ... */ });
+    await disconnectAll();
+}
+
+main();
 ```
 
 Notes for direct Model use: `Decimal` columns come back as Prisma `Decimal` objects (use
@@ -330,7 +340,7 @@ time. To adopt upstream framework changes you have two options:
 
 **Keeping upgrades painless:** prefer the extension points over editing framework internals,
 so future diffs stay small. Put access rules in `src/config/acl.ts`, business logic in
-`src/config/middleware.ts`, RLS wiring in `src/config/rls.ts`, and app configuration in
+`src/middleware/model.ts` (imported from `main.ts`), RLS wiring in `src/config/rls.ts`, and app configuration in
 `config/app.json` — these are yours by design and `create-project` never overwrites them.
 Reserve edits to `src/orm`, `src/plugins`, and `src/auth` for cases the hooks genuinely can't
 cover, and keep them localized. Watch the [releases](https://github.com/MertDalbudak/rapidd/releases)
@@ -339,6 +349,8 @@ when a security-relevant framework change lands.
 
 ## Next Steps
 
+- [Make It Yours](Make-It-Yours) - Change and extend what was generated
+- [Scenarios](Scenarios) - Setups for common kinds of projects
 - [Configuration](Configuration) - All environment variables and config options
 - [Query API](Query-API) - Filtering, sorting, pagination, and field selection
 - [Access Control](Access-Control-(ACL)) - Restrict who can read/write/delete

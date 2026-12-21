@@ -1,6 +1,6 @@
 # Deployment & Production
 
-This guide covers deploying Rapidd applications to production, including Docker setup, environment configuration, security headers, and a production checklist.
+A Rapidd project is a normal Node.js application. It runs wherever Node or Docker does. This page covers both, what to set before you go live, and what to do when one server is no longer enough. In a hurry? Go to the [checklist](#production-checklist).
 
 ## Build for Production
 

@@ -1,6 +1,8 @@
 # Row-Level Security (RLS)
 
-Rapidd supports database-enforced Row-Level Security for PostgreSQL. RLS policies run inside the database, providing an additional security layer that can't be bypassed by application bugs.
+With row-level security, PostgreSQL itself decides which rows a user reaches. A mistake in your code then can't show anyone else's data. Consider it when several customers share a database, or when other programs use the same tables.
+
+It adds to the rules in [`src/config/acl.ts`](Access-Control-(ACL)), which are enough for many projects. It costs some speed: every query then runs in a transaction of its own that first tells the database who is asking.
 
 ## How It Works
 
@@ -20,23 +22,23 @@ This happens transparently — you write standard Prisma code and RLS is applied
   superuser or have `BYPASSRLS`; a role that owns a table skips its policies unless the table
   `FORCE`s row-level security; sign-in reads the user table before any variable is set, so with
   RLS on that table `DATABASE_URL_ADMIN` must bypass it. Each problem is listed.
-- **Session variables** — `config/rls.json`, with presets for the user id, the user's role and a
-  tenant header. A header variable needs `CORS_ALLOWED_HEADERS` for browser apps — the page
-  offers to add it.
+- **Session variables** — `config/rls.json`, with a preset for the user id. A variable from a
+  header is flagged — clients choose its value — and needs `CORS_ALLOWED_HEADERS` for browser
+  apps; the page offers to add it.
 - **Tables & policies** — every table of the schema: RLS off / on / forced, its owner and
   policies. Turn RLS on or off, force it, drop a policy, or add one with the policy builder:
   rows where columns equal variables (all or any of them), optionally every row for a variable
-  value (an administrator role), for all commands or only reads, inserts, updates or deletes.
+  value (an administrator flag), for all commands or only reads, inserts, updates or deletes.
   The builder shows the SQL first; it runs in one transaction with `DATABASE_URL_ADMIN` when set.
 
 ```sql
 -- product: one tenant per request, administrators see every row
 ALTER TABLE "public"."product" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."product" FORCE ROW LEVEL SECURITY;
-CREATE POLICY "product_all_current_tenant_id_ADMIN" ON "public"."product"
+CREATE POLICY "product_all_current_tenant_id_true" ON "public"."product"
     FOR ALL
-    USING (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_role', true) = 'ADMIN')
-    WITH CHECK (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_role', true) = 'ADMIN');
+    USING (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_is_admin', true) = 'true')
+    WITH CHECK (("tenant_id"::text = current_setting('app.current_tenant_id', true)) OR current_setting('app.current_user_is_admin', true) = 'true');
 ```
 
 Policy SQL is generated on the server from table and column names checked against the schema;
@@ -44,16 +46,10 @@ variable names and values are validated — nothing typed in the browser reaches
 
 ## Auto-Detection
 
-| Database | RLS Default |
-|----------|-------------|
-| PostgreSQL | **Enabled** |
-| MySQL/MariaDB | **Disabled** (MySQL doesn't support RLS) |
-
-Override with:
-```env
-RLS_ENABLED=true   # Force enable
-RLS_ENABLED=false  # Force disable
-```
+| Database | RLS |
+|----------|-----|
+| PostgreSQL | **On** — `RLS_ENABLED=false` turns it off |
+| MySQL/MariaDB | **Not available** — they have no row-level security; restrict rows with [access control](Access-Control-(ACL)). `RLS_ENABLED=true` has no effect (a warning at startup says so) |
 
 ## Architecture
 
@@ -62,8 +58,8 @@ Request → Auth Plugin (sets request.user) → RLS Plugin (calls rlsContext(req
     → Stores variables in AsyncLocalStorage
     → Model query → Prisma $allOperations extension
         → Wraps in transaction
-        → Sets all variables in ONE statement (PostgreSQL: SELECT set_config(...),
-          which is equivalent to SET LOCAL; MySQL: a single multi-assignment SET)
+        → Sets all variables in ONE statement: SELECT set_config(name, value, true), …
+          (transaction-local — the same as SET LOCAL)
         → Execute actual query (RLS policies apply)
 ```
 
@@ -72,7 +68,7 @@ Key components:
 1. **`src/config/rls.ts`** - Your function that decides which variables to set
 2. **AsyncLocalStorage** - Carries variables across async boundaries within a request
 3. **Prisma `$allOperations` extension** - Intercepts every Prisma query
-4. **Transaction wrapping** - Each query is wrapped in a transaction to scope the `SET LOCAL` variables
+4. **Transaction wrapping** - Each query is wrapped in a transaction that scopes the variables to it
 
 ## Configuration
 
@@ -82,15 +78,22 @@ Key components:
 {
     "variables": {
         "current_user_id": "user.id",
-        "current_user_role": "user.role",
-        "current_tenant_id": "header.x-tenant-id"
+        "current_user_is_admin": "user.is_admin",
+        "current_tenant_id": "user.tenant_id"
     }
 }
 ```
 
 Each variable is set as `app.<name>` (see `RLS_NAMESPACE`) from an attribute of the signed-in
-user (`user.<attribute>`, nested: `user.org.id`) or a request header (`header.<name>`). A
-missing value is not set — `current_setting(..., true)` then returns an empty value and
+user (`user.<attribute>`, nested: `user.org.id`) or a request header (`header.<name>`). Values
+are text, numbers or booleans; for anything derived — roles in their own table, directory
+groups — write the function below.
+
+> A header's value is whatever the client sends. Take a variable from a header only when a
+> gateway in front of the API sets it (and drops what clients send), or when the policy also
+> checks it against the signed-in user — otherwise any user can pick another tenant's rows.
+
+A missing value is not set — `current_setting(..., true)` then returns an empty value and
 policies comparing with it match no row. An unusable file stops the API at start (the setup
 wizard opens).
 
@@ -113,22 +116,25 @@ wizard then shows the variables as *set in code*. `src/config/rls.ts` exports a 
 
 ```typescript
 // src/config/rls.ts
-import type { RlsContextFn } from '../types';
+import type { RapiddUser, RlsContextFn } from '../types';
+
+// Your own check — a flag, a role column, related roles, groups (see Access Control)
+const isAdmin = (user: RapiddUser) => user.is_admin === true;
 
 const rlsContext: RlsContextFn = (request) => {
     return {
         current_user_id: request.user?.id ?? null,
-        current_user_role: request.user?.role ?? null,
+        // Derived from your data — a role column, related roles, directory groups, ...
+        current_user_is_admin: request.user ? String(isAdmin(request.user)) : null,
     };
 };
 
 export default rlsContext;
 ```
 
-This sets:
+This sets, for the transaction of each query:
 ```sql
-SET LOCAL app.current_user_id = '123';
-SET LOCAL app.current_user_role = 'admin';
+SELECT set_config('app.current_user_id', '123', true), set_config('app.current_user_is_admin', 'true', true);
 ```
 
 **The function is not tied to `request.user`.** You can read from headers, body, or any custom property:
@@ -136,7 +142,8 @@ SET LOCAL app.current_user_role = 'admin';
 ```typescript
 const rlsContext: RlsContextFn = (request) => {
     return {
-        current_tenant_id: request.headers['x-tenant-id'] ?? null,
+        // Set by your gateway — a client can send any value
+        current_tenant_id: request.headers['x-gateway-tenant-id'] ?? null,
         current_user_id: request.user?.id ?? null,
     };
 };
@@ -167,7 +174,7 @@ RLS_ENABLED=true
 RLS_NAMESPACE=app
 ```
 
-The namespace is prefixed to all variable names. With `RLS_NAMESPACE=app`, a variable named `current_user_id` becomes `app.current_user_id` in PostgreSQL or `@app_current_user_id` in MySQL.
+The namespace is prefixed to all variable names. With `RLS_NAMESPACE=app`, a variable named `current_user_id` becomes `app.current_user_id` — read it in a policy with `current_setting('app.current_user_id', true)`.
 
 ### Admin Connection
 
@@ -191,7 +198,7 @@ The admin connection (`authPrisma`) is used for:
 // src/config/rls.ts
 const rlsContext: RlsContextFn = (request) => ({
     current_user_id: request.user?.id ?? null,
-    current_user_role: request.user?.role ?? null,
+    current_user_is_admin: request.user ? String(isAdmin(request.user)) : null,
 });
 ```
 
@@ -200,7 +207,7 @@ CREATE POLICY user_posts ON posts
     FOR ALL
     USING (
         author_id::text = current_setting('app.current_user_id', true)
-        OR current_setting('app.current_user_role', true) = 'admin'
+        OR current_setting('app.current_user_is_admin', true) = 'true'
     );
 ```
 
@@ -251,12 +258,14 @@ const rlsContext: RlsContextFn = (request) => ({
 });
 ```
 
-### Header-Based Tenant
+### Tenant from a gateway header
+
+Only behind a gateway that sets the header itself — a client can send any value:
 
 ```typescript
 // src/config/rls.ts
 const rlsContext: RlsContextFn = (request) => ({
-    current_tenant_id: request.headers['x-tenant-id'] ?? null,
+    current_tenant_id: request.headers['x-gateway-tenant-id'] ?? null,
     current_user_id: request.user?.id ?? null,
 });
 ```
@@ -291,7 +300,7 @@ CREATE POLICY posts_select ON posts
     FOR SELECT
     USING (
         author_id::text = current_setting('app.current_user_id', true)
-        OR current_setting('app.current_user_role', true) = 'admin'
+        OR current_setting('app.current_user_is_admin', true) = 'true'
     );
 
 -- Users can only insert posts as themselves
@@ -306,7 +315,7 @@ CREATE POLICY posts_update ON posts
     FOR UPDATE
     USING (
         author_id::text = current_setting('app.current_user_id', true)
-        OR current_setting('app.current_user_role', true) = 'admin'
+        OR current_setting('app.current_user_is_admin', true) = 'true'
     );
 
 -- Users can only delete their own posts
@@ -314,7 +323,7 @@ CREATE POLICY posts_delete ON posts
     FOR DELETE
     USING (
         author_id::text = current_setting('app.current_user_id', true)
-        OR current_setting('app.current_user_role', true) = 'admin'
+        OR current_setting('app.current_user_is_admin', true) = 'true'
     );
 ```
 
@@ -327,21 +336,11 @@ DATABASE_URL_ADMIN="postgresql://app_admin:admin-password@localhost:5432/mydb"
 
 ## How Variables Are Set
 
-For PostgreSQL:
 ```sql
-SET LOCAL app.current_user_id = '123';
-SET LOCAL app.current_tenant_id = '456';
+SELECT set_config('app.current_user_id', '123', true), set_config('app.current_tenant_id', '456', true);
 ```
 
-`SET LOCAL` scopes the variable to the current transaction, so there's no risk of leaking context between requests.
-
-For MySQL (if enabled manually):
-```sql
-SET @app_current_user_id = '123';
-SET @app_current_tenant_id = '456';
-```
-
-MySQL uses session variables (`@`) since it doesn't have `SET LOCAL`.
+`true` makes them transaction-local (as `SET LOCAL` does), so there's no risk of leaking context between requests. MySQL and MariaDB have no row-level security: `RLS_ENABLED=true` does nothing there (a startup warning says so) — restrict rows with [access control](Access-Control-(ACL)).
 
 ## Unauthenticated Requests
 
@@ -399,7 +398,7 @@ For the Model class, all operations (getMany, get, create, update, delete) autom
 
 - **Variable names are validated** - Only alphanumeric characters and underscores are allowed in variable names and `RLS_NAMESPACE` to prevent SQL injection
 - **Values are sanitized** - Single quotes in values are escaped
-- **`SET LOCAL` is transaction-scoped** - Variables don't leak between requests
+- **The variables are transaction-local** (`set_config(…, true)`) - they don't leak between requests
 - **Always use `current_setting(..., true)`** - The `true` parameter returns empty string instead of error when the variable is not set
 
 ## Limitations
@@ -419,7 +418,6 @@ NODE_ENV=development
 
 In development mode, Prisma logs all queries including:
 ```
-SET LOCAL app.current_user_id = '123'
-SET LOCAL app.current_tenant_id = '456'
+SELECT set_config($1, $2, true), set_config($3, $4, true)
 SELECT * FROM posts WHERE ...
 ```

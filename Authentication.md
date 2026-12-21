@@ -1,8 +1,12 @@
 # Authentication
 
+People sign in with the accounts they already have: in your user table, in the company directory, or
+with an identity provider. For most projects this is a setting, not code. Without a user table and
+without a provider there is no sign-in to set up.
+
 Rapidd authenticates users against **identity providers** and keeps them signed in with **sessions**:
 
-- **Providers** decide *who* someone is: your own user table (`local`), **LDAP / Active Directory**, **OpenID Connect / OAuth2** (Entra ID, Keycloak, Okta, Auth0, Google, ADFS, or your own OAuth server), **WebDAV**, or your own.
+- **Providers** decide *who* someone is: your own user table (`local`), **LDAP / Active Directory**, **OpenID Connect / OAuth2** (Entra ID, Keycloak, Okta, Auth0, Google, ADFS, or your own OAuth server), **SAML 2.0** (Entra ID, ADFS, Okta, Keycloak, Shibboleth, Google Workspace), **WebDAV**, or your own.
 - **Identity mapping** turns an external identity into an app user: link it to a user-table row, create the row on first login, or build the user from IdP claims.
 - **Sessions** are server-side (Redis or memory) and carried by short-lived access tokens plus rotating refresh tokens, so they can be revoked at any time.
 - **Strategies** decide *where* a request carries its credentials: `Authorization: Bearer`, `Authorization: Basic`, a cookie, or a custom header.
@@ -15,7 +19,7 @@ Out of the box nothing needs configuring: when your schema has a user table, pas
 
 - [Quick start](#quick-start)
 - [No sign-in](#no-sign-in)
-- [Providers](#providers): [local](#local-user-table) · [LDAP / Active Directory](#ldap--active-directory) · [OpenID Connect / OAuth2](#openid-connect--oauth2) · [WebDAV](#webdav) · [custom](#custom-providers) · [several at once](#combining-providers)
+- [Providers](#providers): [local](#local-user-table) · [LDAP / Active Directory](#ldap--active-directory) · [OpenID Connect / OAuth2](#openid-connect--oauth2) · [SAML 2.0](#saml-20) · [WebDAV](#webdav) · [custom](#custom-providers) · [several at once](#combining-providers)
 - [From identity to user](#from-identity-to-user)
 - [Hooks: validateUser and onLogin](#hooks)
 - [Routes](#routes)
@@ -53,29 +57,32 @@ AUTH_PROVIDERS=none
 
 turns sign-in off — for an API behind a gateway that authenticates already, an internal
 service, or public data. There are no `/auth` routes, no tokens or sessions, and no JWT secrets
-to set. Every request runs as the **anonymous user**: `{ id: null, role: "anonymous" }`, or the
-default user of `src/config/user.ts` when your app defines one.
+to set. Every request runs as the **anonymous user**: `{ id: null }`, or the default user of
+`src/config/user.ts` when your app defines one.
 
-The anonymous user is not a system user — [access control](Access-Control) applies:
+The anonymous user is not a system user — [access control](Access-Control-(ACL)) applies:
 
-- Rules for the role `anonymous` — else `"*"` — decide what any caller may do. Rules on
-  `$user.<attribute>` values grant it no rows (it has no id).
-- **Models without rules are open to everyone** with `ACL_DEFAULT=allow` (the default). Close
-  them with `ACL_DEFAULT=deny` and allow what should be public:
+- `src/config/acl.ts` decides what any caller may do. Its id is `null`: an ownership filter on
+  `user.id` would match rows whose owner IS NULL — return `false` instead.
+- **Models without an entry are open to everyone** with `ACL_DEFAULT=allow` (the default). Close
+  them with `ACL_DEFAULT=deny` and allow what should be public — a hook that is missing allows
+  everything, so deny the rest explicitly:
 
-```json
-{
-    "models": {
-        "product": { "read": { "*": "all" } },
-        "order":   { "create": { "*": true } }
-    }
-}
+```typescript
+// src/config/acl.ts
+const deny = () => false;
+const acl: AclConfig = {
+    model: {
+        product: { getAccessFilter: () => true, canCreate: deny, getUpdateFilter: deny, getDeleteFilter: deny },
+        order:   { canCreate: () => true, getAccessFilter: deny, getUpdateFilter: deny, getDeleteFilter: deny },
+    },
+};
 ```
 
 Generated routes serve anonymous requests (they need a user, and every request has one);
 `fastify.requireAuth` still answers `401 authentication_not_available`. With
-[row-level security](Row-Level-Security), `user.*` variables come from the anonymous user
-(`user.role` is `anonymous`, `user.id` is not set).
+[row-level security](Row‐Level-Security-(RLS)), `user.*` variables come from the anonymous user
+(`user.id` is not set).
 
 `none` stands alone — it cannot be combined with providers. In `src/config/auth.ts`,
 `providers: []` does the same. (A project without a user table and without `AUTH_PROVIDERS=none`
@@ -91,7 +98,7 @@ Choose providers with `AUTH_PROVIDERS` (default `local`; `none` for [no sign-in]
 AUTH_PROVIDERS=ldap,local
 ```
 
-For several providers of one kind (two IdPs), per-provider role mapping, or code, use `src/config/auth.ts`. It takes precedence over the env vars:
+For several providers of one kind (two IdPs), per-provider linking, or code, use `src/config/auth.ts`. It takes precedence over the env vars:
 
 ```typescript
 // src/config/auth.ts
@@ -211,7 +218,7 @@ How the login is protected:
 
 - **PKCE (S256), `state` and `nonce`.** `state` is bound to the browser with a short-lived cookie, which protects against login CSRF, and is single-use.
 - **Full `id_token` validation.** Signature, issuer, audience, expiry, nonce, and `azp` when there are several audiences.
-- **Consistent roles.** Roles that only appear in the access token (e.g. Keycloak realm roles) are merged into the identity, so a user gets the same role via browser login and via bearer token.
+- **Consistent roles.** Roles that only appear in the access token (e.g. Keycloak realm roles) are merged into the identity's `roles`, so a user has the same roles via browser login and via bearer token.
 - **Token types are checked.** Tokens marked as id_tokens (Keycloak `typ: ID`, Cognito `token_use: id`) are refused as bearer tokens. Introspected tokens without an `aud` are accepted only if they were issued to one of your own client ids.
 
 **Plain OAuth2 servers without OpenID Connect** (e.g. GitHub) work with explicit endpoints. The identity then comes from the userinfo endpoint:
@@ -239,6 +246,112 @@ How the login is protected:
 - **Entra ID (Azure AD).** Use the tenant-specific v2.0 issuer. For bearer tokens set the API app's manifest `accessTokenAcceptedVersion` to `2`, otherwise tokens carry the v1 issuer. Expose an API scope and use its App ID URI as `OIDC_AUDIENCE`. `subjectClaim: 'oid'` is stable across apps. Configure the `email` optional claim if you link by email. App roles arrive in `roles`, groups in `groups`.
 - **Keycloak.** The issuer is `https://<host>/realms/<realm>`. Add an *audience* mapper to the client so access tokens carry its client id. Realm and client roles are read from `realm_access` / `resource_access`.
 - **An OAuth server you run yourself** (for example a "Sign in with <your app>" built on another Rapidd app). Browser login works against any spec-compliant issuer. If its access tokens are opaque rather than JWTs, bearer use needs RFC 7662 introspection.
+
+### SAML 2.0
+
+Browser single sign-on through a SAML identity provider. Requires the
+[`@node-saml/node-saml`](https://www.npmjs.com/package/@node-saml/node-saml) package
+(`npm install @node-saml/node-saml`); it's only loaded when a SAML provider is configured.
+
+```env
+AUTH_PROVIDERS=saml,local
+PUBLIC_URL=https://api.example.com
+# The identity provider's metadata — a URL, read again daily …
+SAML_IDP_METADATA_URL=https://login.microsoftonline.com/<tenant-id>/federationmetadata/2007-06/federationmetadata.xml?appid=<app-id>
+# … or a file (the setup wizard saves an upload here)
+SAML_IDP_METADATA_FILE=config/saml-idp-metadata.xml
+```
+
+At the identity provider, register this API: its **entity id** `<PUBLIC_URL>/auth/saml/metadata`
+(Entra ID: *Identifier*) and its **assertion consumer URL** `<PUBLIC_URL>/auth/saml/callback`
+(Entra ID: *Reply URL*). An identity provider that reads metadata takes
+`GET /auth/saml/metadata` instead. The setup wizard's *Sign-in* page shows these values, takes
+the IdP's metadata as an upload, and tests it.
+
+```
+GET /auth/saml/login?redirect=https://app.example.com/after-login
+  → 302 to the IdP with an authentication request → user signs in
+  → the IdP's page POSTs the signed response to /auth/saml/callback
+  → 303 to GET /auth/saml/callback → 302 to https://app.example.com/after-login?auth_ticket=…
+POST /auth/exchange { "ticket": "…" } → { user, accessToken, refreshToken }
+```
+
+Tickets, cookies, `redirect` validation and `AUTH_LOGIN_REDIRECT` work as for
+[OpenID Connect](#openid-connect--oauth2).
+
+What a response must be to sign someone in:
+
+- **Signed by the identity provider** with a certificate from its metadata — the response or the
+  assertion, or both. `SAML_WANT_ASSERTIONS_SIGNED` / `SAML_WANT_RESPONSE_SIGNED` require a
+  specific one. Only the signed content is read, and a response with several assertions is refused.
+- **An answer to a request this API sent**: `InResponseTo` names a request id the API issued,
+  and each is accepted once — a replayed response fails. Logins the IdP starts on its own
+  (unsolicited, *IdP-initiated*) are refused. The ids live in the session store, so with Redis
+  every instance accepts the answer to a request another one sent.
+- **Bound to the browser that started the sign-in** — the answer to another browser's request
+  (one an attacker obtained for their own account) does not sign anyone in.
+- **For this API** (audience = its entity id), **from this IdP** (issuer = the IdP's entity id),
+  **within its validity period** (30 s clock tolerance).
+
+The IdP's form POST is cross-site, so the browser sends no SameSite cookie with it, and it comes
+from the IdP's origin. The callback therefore accepts any origin, validates the response there,
+and answers with a 303 to the GET callback — which the browser sends with the state cookie that
+binds the login to it.
+
+**The identity.** The NameID is the identity's `subject` — the user's id when there is no
+user-table row (`saml:<NameID>`), so it should be stable: ask for a persistent NameID
+(`SAML_NAMEID_FORMAT=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`) when the IdP sends a
+transient one. `email`, `name`, `username`, `groups` and `roles` come from the assertion's
+attributes, found under the names Entra ID, ADFS, Okta, Keycloak, Shibboleth and Google use
+(`email`, `mail`, `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress`,
+`urn:oid:0.9.2342.19200300.100.1.3`, …); set `SAML_ATTRIBUTE_*` when yours differ. An attribute
+sent several times keeps every value. Without a name attribute, given name and surname are
+joined; with an `emailAddress` NameID and no email attribute, the NameID is the email. All
+attributes are in the identity's `claims.attributes`.
+
+**Signed requests and encrypted assertions.** With `SAML_SP_PRIVATE_KEY_FILE` and
+`SAML_SP_CERT_FILE` (PEM), authentication requests are signed (RSA-SHA256), encrypted assertions
+are decrypted, and the certificate is published in `GET /auth/saml/metadata`. No particular way
+of signing in is requested (`RequestedAuthnContext`), so MFA and Windows sign-in work at Entra ID
+and ADFS. Decryption (node-saml's `xml-encryption`) takes the key transport RSA-OAEP-MGF1P
+(`http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p`, SHA-1 digest) or RSA 1.5 — not xmlenc 1.1
+`rsa-oaep` with a SHA-256 digest, which some IdPs use by default (Keycloak 26 among them): set
+the IdP's key transport accordingly. A response that can't be decrypted is logged with the
+reason at `LOG_LEVEL=fine`.
+
+| Option | Env | Default |
+|---|---|---|
+| `idpMetadataUrl` | `SAML_IDP_METADATA_URL` | — (https; read again daily) |
+| `idpMetadataFile` | `SAML_IDP_METADATA_FILE` | `config/saml-idp-metadata.xml` (read again when it changes) |
+| `idpMetadata` | config file | the XML itself |
+| `idpEntityId` | `SAML_IDP_ENTITY_ID` | — (picks one IdP of a federation's metadata) |
+| `entryPoint`, `idpCert`, `idpIssuer` | config file | instead of metadata |
+| `spEntityId` | `SAML_SP_ENTITY_ID` | `<PUBLIC_URL>/auth/<name>/metadata` |
+| `callbackUrl` | `SAML_CALLBACK_URL` | `<PUBLIC_URL>/auth/<name>/callback` |
+| `nameIdFormat` | `SAML_NAMEID_FORMAT` | `urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified` |
+| `attributes` | `SAML_ATTRIBUTE_EMAIL`, `_NAME`, `_USERNAME`, `_GROUPS`, `_ROLES` | common names |
+| `wantAssertionsSigned` / `wantResponseSigned` | `SAML_WANT_ASSERTIONS_SIGNED` / `SAML_WANT_RESPONSE_SIGNED` | `false` / `false` (one of them is always required) |
+| `privateKey` / `cert` | `SAML_SP_PRIVATE_KEY_FILE` / `SAML_SP_CERT_FILE` | — |
+| `clockTolerance`, `timeout` | config file | 30 s, 5000 ms |
+
+**IdP notes**
+
+- **Entra ID.** Create an *Enterprise application* → *Single sign-on* → SAML. The metadata URL
+  is the *App Federation Metadata Url*. Add group or role claims under *Attributes & Claims* if
+  `src/config/acl.ts` needs them.
+- **ADFS.** Add a relying party trust from `GET /auth/saml/metadata`, and claim rules for email
+  (and a persistent NameID for users without a user-table row).
+- **Keycloak.** The metadata URL is `https://<host>/realms/<realm>/protocol/saml/descriptor`.
+  Keycloak asks for signed requests by default: set a key and certificate, or turn *Client
+  signature required* off for the client. Add mappers for the email and name attributes. Roles
+  arrive as `Role` attributes — **every role in the client's scope, client roles of other
+  clients included, under their bare names**: another app's `admin` role would read as `admin`
+  here. Turn *Full scope allowed* off for the client (*Client scopes → Dedicated scope → Scope*)
+  and add only the roles `src/config/acl.ts` checks. For encrypted assertions, set the client's
+  key transport to `rsa-oaep-mgf1p` with a SHA-1 digest (see above).
+
+Single logout (SAML SLO) is not supported: `POST /auth/logout` ends the API's session, not the
+one at the identity provider.
 
 ### WebDAV
 
@@ -291,7 +404,7 @@ Example: `AUTH_PROVIDERS=ldap,local`. Domain users log in with their AD password
 
 Providers produce an `ExternalIdentity`: `provider`, `subject`, `username`, `email`, `name`, `groups`, `roles`, and the raw `claims`. It becomes the app user (`request.user`) like this:
 
-1. **Link.** If you have a user table, find the row whose `link.field` equals the identity's `link.from`. The default is `{ field: 'email', from: 'email' }`. `request.user` is then your row, with your roles and your ACL.
+1. **Link.** If you have a user table, find the row whose `link.field` equals the identity's `link.from`. The default is `{ field: 'email', from: 'email' }`. `request.user` is then your row — your access control reads whatever it needs from it.
 
    The comparison is exact apart from letter case. The database only proposes candidates: neither PostgreSQL's `ILIKE` wildcards (`a_ice@` would match `alice@`) nor MySQL's accent- and padding-insensitive collations can link an identity to someone else's row.
 
@@ -305,27 +418,22 @@ Providers produce an `ExternalIdentity`: `provider`, `subject`, `username`, `ema
 
    ```typescript
    const auth: AuthConfig = {
-       provision: (identity) => ({ email: identity.email, name: identity.name, role: 'user' }),
+       provision: (identity) => ({ email: identity.email, name: identity.name }),
    };
    ```
 
-3. **Claims-only users.** No user table, or `link: false`: `request.user` is built from the identity, `{ id: '<provider>:<subject>', role, email, name, username, groups, provider }`. The id is namespaced because subjects are only unique per IdP, and a bare `"1"` could collide with a real user-table id in ACL filters or RLS. The role comes from the role map:
+3. **Claims-only users.** No user table, or `link: false`: `request.user` is built from the identity, `{ id: '<provider>:<subject>', email, name, username, groups, roles, provider }`. The id is namespaced because subjects are only unique per IdP, and a bare `"1"` could collide with a real user-table id in ACL filters or RLS. The same person signing in through two providers (`oidc:3650d42c…` and `saml:alice`) is two users then — rows owned by one aren't the other's. Link both to a user table (`AUTH_LINK=email`) or map them in `resolveUser` when people use more than one way in. `groups` and `roles` are exactly what the directory or identity provider asserts — [`src/config/acl.ts`](Access-Control-(ACL)#the-user-your-hooks-receive) decides what they allow:
 
-   ```env
-   AUTH_ROLE_MAP={"CN=App Admins,OU=Groups,DC=corp,DC=example,DC=com":"admin","role:editor":"editor"}
-   AUTH_DEFAULT_ROLE=user
+   ```typescript
+   // An LDAP group, by its full DN — compare exactly
+   const isAdmin = (user: RapiddUser) => (user.groups as string[] | undefined)?.includes('CN=App Admins,OU=Groups,DC=corp,DC=example,DC=com') ?? false;
    ```
 
-   How the map matches:
+   Match exactly, on something only administrators assign: a full LDAP DN (as the directory returns it) or an identity-provider role (`user.roles`). A bare group name like `admin` could be a group any user created.
 
-   - **Order.** The **first** map entry the identity holds wins, so list the most privileged first.
-   - **Exact names.** Keys match exactly. LDAP DNs ignore letter case and spacing, and never match by bare CN.
-   - **Source prefixes.** `role:` limits a key to IdP roles and `group:` to groups. Unprefixed keys match either, so prefer `role:` for app roles: a user-created group that happens to be called "admin" then grants nothing.
-   - **No implicit roles.** Without a map, IdP roles are never adopted.
+4. **Full control.** `resolveUser(identity, { findUser, createUser })` replaces all of the above. Return `null` to reject.
 
-4. **Full control.** `resolveUser(identity, { findUser, createUser, mapRole })` replaces all of the above. Return `null` to reject.
-
-`link`, `roles` (and `name`) can also be set per provider.
+`link` (and `name`) can also be set per provider.
 
 ---
 
@@ -357,14 +465,22 @@ const auth: AuthConfig = {
 
 | Route | Purpose |
 |---|---|
-| `POST /auth/login` | `{ user, password, provider? }` → `{ user, accessToken, refreshToken }` (`{ user }` in cookie-only mode) |
+| `POST /auth/login` | `{ user, password, provider? }` → `{ user, accessToken, refreshToken }` (`{ user }` in cookie-only mode); with redirect sign-in only (OIDC, SAML): `400 auth_provider_not_found` |
 | `POST /auth/refresh` | `{ refreshToken }` or the refresh cookie → new token pair |
 | `POST /auth/logout` | Revokes the current session (any strategy), or the one a `refreshToken` in the body or cookie belongs to; clears cookies |
 | `GET /auth/me` | The current user |
 | `GET /auth/providers` | Enabled providers: `[{ name, type, password, redirect, loginUrl? }]` |
-| `GET /auth/:provider/login` | Starts a redirect login (`?redirect=` target) |
+| `GET /auth/:provider/login` | Starts a redirect login (`?redirect=` target). Each sign-in gets a state cookie of its own (`rapidd_auth_state_<id>`, path `/auth/<provider>/callback`, 10 minutes) — tabs may sign in at the same time |
 | `GET /auth/:provider/callback` | IdP callback |
+| `POST /auth/:provider/callback` | SAML: the IdP's form POST — validated, then a 303 to the GET callback |
+| `GET /auth/:provider/metadata` | SAML: this API's metadata for the IdP |
 | `POST /auth/exchange` | `{ ticket }` → `{ user, accessToken, refreshToken }` |
+
+The `user` these routes return — and the one inside the access token — is what the user model's
+access control lets the user read of a user row: `getOmitFields` of that model in
+`src/config/acl.ts` applies, and the password column is always removed. The server-side
+session keeps the whole row for your hooks. `user.id` is the row's key, whatever its column is
+called (a composite key as `"a~b"`).
 
 Errors carry the usual `{ status_code, message, key, data }` shape. Notable keys:
 
@@ -385,7 +501,7 @@ Every login creates a server-side session:
 
 - **Access token.** An HS256 JWT (`AUTH_ACCESS_TOKEN_EXPIRY`, default `1d`; shorter is better) bound to the session. Each request looks the session up, so a revoked session stops working immediately. The session expires after `AUTH_SESSION_TTL` seconds of inactivity (sliding).
 - **Refresh token.** Lifetime `AUTH_REFRESH_TOKEN_EXPIRY`. It **rotates on every use**:
-  - Each refresh returns a new pair, and the user is re-read from the database, so role or status changes take effect.
+  - Each refresh returns a new pair, and the user is re-read from the database, so changes to the row take effect.
   - **Reuse is detected.** Presenting an already-rotated refresh token is treated as theft and revokes the whole session.
   - Concurrent refreshes of the same token, e.g. two browser tabs within 30 seconds, are recognized and get the same new pair.
 - **Absolute lifetime.** `AUTH_SESSION_MAX_AGE` (seconds, default unlimited) forces re-authentication after a fixed time, regardless of activity. It's checked at refresh, so it takes effect within one access-token lifetime.
@@ -443,7 +559,12 @@ fastify.get('/api/profile', async (request) => {
     return request.user;
 });
 
-fastify.get('/api/admin', { preHandler: fastify.requireRole('admin', 'manager') }, handler);  // 403 otherwise
+// Your own guard — whatever describes access in your data
+const requireAdmin = async (request: FastifyRequest) => {
+    fastify.requireAuth(request);
+    if (!isAdmin(request.user!)) throw new ErrorResponse(403, 'insufficient_permissions');
+};
+fastify.get('/api/admin', { preHandler: requireAdmin }, handler);
 ```
 
 `request.user` is `null` for anonymous requests. Generated routes reject those with 401 before touching a model.
@@ -454,7 +575,7 @@ fastify.get('/api/admin', { preHandler: fastify.requireRole('admin', 'manager') 
 
 - **Secrets.** Set `JWT_SECRET` and `JWT_REFRESH_SECRET` (32+ random bytes) in production; the server refuses to start without them. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 - **Token lifetimes.** Keep access tokens short (15 min to 1 h). Refresh tokens rotate and detect reuse.
-- **Brute force.** Rate limiting runs before authentication, so throttled requests never reach a password check. The shipped `config/rate-limit.json` allows 10 failed `/auth/login` attempts per 15 minutes per IP (successes don't count) and 60 requests per minute on the other `/auth` routes. Basic auth is checked on every request and counts against the bucket of the path being called.
+- **Brute force.** Rate limiting runs before authentication, so throttled requests never reach a password check. The shipped `config/rate-limit.json` allows 10 failed `/auth/login` attempts per 15 minutes per IP (successes don't count) and 60 requests per minute on the other `/auth` routes. Failed Basic authentication and every other 401 have [a limit of their own](Rate-Limiting#failed-authentication--the-401-rule): 100 per 15 minutes per client, on any path. Rate limiting runs with `NODE_ENV=production` only — not during `npm run dev` (see [Rate Limiting](Rate-Limiting)).
 - **Linking by email.** It is only as trustworthy as the IdP's email claim. Rapidd ignores addresses an IdP marks unverified (`email_verified: false` or `"false"`). Entra ID sends no such claim, so use a tenant-specific issuer, and for multi-tenant setups prefer `subject` linking.
 - **Log redaction.** At `LOG_LEVEL=finest`, request and response bodies are logged with passwords, tokens, secrets and auth headers redacted.
 

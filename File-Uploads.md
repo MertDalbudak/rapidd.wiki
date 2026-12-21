@@ -1,6 +1,6 @@
 # File Uploads
 
-Rapidd includes a Fastify plugin for handling multipart file uploads with MIME type validation, file size limits, and built-in type presets.
+Accept images, documents or any other files in your own routes. You say which types and sizes are allowed, and everything else is refused. The plugin is included but not active until you register it.
 
 ## Setup
 

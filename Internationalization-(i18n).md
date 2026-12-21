@@ -1,6 +1,6 @@
 # Internationalization (i18n)
 
-Rapidd includes a built-in internationalization system that translates error messages and API responses. It ships with 10 languages and supports parameter interpolation and nested translations.
+The API answers in the language the client asks for. 10 languages are included. You can change every text, add your own, or add a language by adding a file.
 
 ## Included Languages
 

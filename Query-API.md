@@ -1,6 +1,6 @@
 # Query API
 
-Rapidd auto-generates REST endpoints for every Prisma model. All list endpoints support filtering, sorting, pagination, relation loading, and field selection through query parameters.
+What clients can ask your API for. Every model has the same endpoints and the same parameters: filter, sort, page through results, load related records, and pick fields. A user only ever gets what your [access rules](Access-Control-(ACL)) allow.
 
 ## Endpoints
 
@@ -110,6 +110,31 @@ relations, with the same names and access rules as on reads:
 POST  /api/v1/posts?include=author
 PATCH /api/v1/users/7?include=posts
 ```
+
+### Nested Writes
+
+A write may carry its relations — `POST /posts` with `{ tags: [...], comments: [...] }`, any depth.
+Each nested item is held to its own model's rules (`canCreate`, the access, update and delete
+rules, omitted and writable fields), in the same transaction. An item of a list relation is
+treated by what it carries:
+
+| Item | In a create (`POST`) | In an update (`PATCH`) |
+|------|----------------------|------------------------|
+| No key | created | created |
+| Only its key | links the existing row — it moves under this parent, so it must be readable and updatable for the user | the same; a row whose key includes the parent's (a join row) is linked when there and created when not |
+| Its key and data | created with that key (`409` when it is taken) — an autoincrement key is the database's when the item also links a relation (Prisma takes such a key only without one) | upserted — or only updated, when the user may not create it or it (or a row it creates) lacks what a new row needs |
+
+- **The parent's part of a key comes from the parent.** For `org_members (org_id, user_ref)` under
+  `PATCH /orgs/1`, `{ user_ref: 7, role: 'boss' }` is the member `1~7`. The foreign key back to the
+  parent is the nesting's — a client's copy of it is ignored.
+- **Foreign keys inside an item link** (`{ orders: [{ customer_id: 3 }] }`), held to the related
+  model's access rule; a column several foreign keys share is completed from the parent.
+- **A plain object for a to-one relation** is created in a create; in an update it updates the
+  linked row (under the related update rule), or creates one when none is linked and the user
+  may.
+- Prisma's own operations (`{ tags: { connect: [...] } }`) work too — see
+  [Access Control](Access-Control-(ACL)#raw-prisma-nested-writes).
+- [Model middleware](Model-Middleware) runs for the request's model, not for the nested rows.
 
 ### Error Response
 
@@ -248,9 +273,11 @@ For list relations (one-to-many), this generates Prisma `{ some: { ... } }`.
 Fields hidden from the user by ACL `getOmitFields` **cannot be filtered or sorted on**
 — otherwise a client could infer a restricted value by probing (e.g.
 `q=balance=gt:100000`). Such conditions return `403 field_not_filterable`. The
-`application` role bypasses this check. Additionally, the user's filter is always
+system user bypasses this check. Additionally, the user's filter is always
 AND-combined with the model's ACL access filter, so a filter can only narrow results
-within the user's permitted scope — never widen it.
+within the user's permitted scope — never widen it. Through a relation (`q=posts.title=%x%`,
+`posts=#NULL`) only the related rows the user may read count; a model whose rule denies access
+can't be filtered or sorted through (`403 field_not_filterable`).
 
 ### Combining Filters (implicit AND)
 
@@ -355,7 +382,9 @@ GET /api/v1/users?include=posts.comments.author
 GET /api/v1/users?include=posts.comments,posts.tags,profile
 ```
 
-Maximum nesting depth is 10 levels.
+A path is at most 10 levels deep, and can't come back to a list it went through —
+`include=posts.author.posts` from a user returns the same posts again for every post (400
+`include_repeats_list`). A list straight under itself (`reports.reports`) loads.
 
 ### ACL on Relations
 
@@ -447,10 +476,11 @@ To-many relations can only be sorted by their count with `_count`:
 GET /api/v1/users?sort=posts._count:desc
 ```
 
-### No Default Sort
+### Default Order
 
-When `sort` is not provided, **no ordering is applied** and the database decides row
-order. Pass an explicit `sort` (e.g. `sort=id`) when you need a stable order.
+When `sort` is not provided, rows come in the order of the model's [key](#keys) — so offset
+pages neither repeat nor skip rows. Pass `sort` for another order; rows that tie on it
+(`sort=status`) come in key order too.
 
 ### Validation
 
@@ -504,10 +534,10 @@ GET /api/v1/users?totalResults=true
 | Column type | In responses | In request bodies |
 |-------------|--------------|-------------------|
 | `BigInt` | a string (`"9007199254740993"` — JSON numbers lose precision past 2^53) | a number or a string |
-| `Decimal` | a string with the column's scale (`"12.35"`) | a number or a string |
+| `Decimal` | a string, exact — without trailing zeros (`Decimal(10,2)` 12.30 is `"12.3"`) | a number or a string (a string keeps every digit) |
 | `DateTime` | an ISO-8601 instant (`2024-06-15T10:00:00.000Z`) | an ISO-8601 instant, or a date-only `2024-06-15`: the start of that day in `API_TIMEZONE` (else the server's timezone) |
 | `DateTime @db.Date` | midnight UTC of the day (`2015-01-04T00:00:00.000Z`) | `2015-01-04` (or an instant) |
-| `Json` | the JSON value | any JSON value |
+| `Json` | the JSON value | any JSON value (`null`: JSON's null — `q=field=#NULL` matches it and the database's NULL) |
 
 MariaDB `JSON` columns are introspected by Prisma as long text (`String`) — the setup wizard types
 them `Json` when it reads the database, or on request for a schema read before (see
@@ -525,15 +555,18 @@ database error or a silently different record:
 | `BigInt` | any integer, exactly (`9007199254740993`) | `1e3`, `abc` |
 | `Float` / `Decimal` | `19.99` (Decimal keeps every digit) | `abc` |
 | `String @db.Uuid` | UUIDs in any form PostgreSQL accepts | `not-a-uuid` |
-| `DateTime` | ISO dates | unparseable values |
+| `DateTime` | ISO 8601: `2026-10-15`, `2026-10-15T08:30:00Z`, `…+02:00` — without a zone, UTC | `10`, other formats |
 
-## Composite Primary Keys
+## Keys
 
-Rapidd supports composite primary keys (models with `@@id([field1, field2])`).
+A row is addressed by its model's key: its `@id` / `@@id` — or, for a model without one, its
+unique of required fields (`@unique`, else `@@unique`). `prisma db pull` makes such models from
+tables with a unique index but no primary key; their `/:id` is that unique value
+(`/api/v1/settings/theme`). The key also sets the [default order](#default-order).
 
-### URL Format
+### Composite Keys
 
-Use tilde (`~`) to separate composite key values:
+A key of several fields — two, three or more — is written with tildes (`~`):
 
 ```
 GET /api/v1/post_tags/post12~tag34
@@ -541,7 +574,9 @@ PATCH /api/v1/post_tags/post12~tag34
 DELETE /api/v1/post_tags/post12~tag34
 ```
 
-Values are mapped to fields in declaration order from the Prisma schema.
+Values are mapped to fields in the key's order from the Prisma schema; `/readings/s1~2026-10-15~3`
+addresses `@@id([sensor, day, slot])`. A value can't contain `~` itself — such a row is
+reached through a list filter (`?q=key=x~y`) instead of its `/:id`.
 
 ### Type Coercion
 
@@ -575,8 +610,14 @@ by the framework's global error handler — generated routes don't need `try/cat
 | Id doesn't fit the key's type | 400 | `invalid_id` |
 | Record not found | 404 | `record_not_found` |
 | No permission | 403 | `no_permission` |
-| Unique constraint violated | 409 | `duplicate_entry` (names the field and value) |
-| Foreign key violated | 400 | `foreign_key_constraint_failed` |
+| Update / delete of a row the user's rule leaves out | 403 | `no_permission_to_update` / `no_permission_to_delete` |
+| Unique constraint violated | 409 | `duplicate_entry` (names the model, fields and values) |
+| A foreign key links to a row that doesn't exist, or that the user may not read | 404 | `required_records_not_found` |
+| A composite foreign key with some of its columns | 400 | `incomplete_foreign_key` |
+| A required foreign key null, or missing from a create | 400 | `foreign_key_required` |
+| Unlinking a foreign key that shares a column, in a request that links another | 400 | `foreign_key_unlink_conflict` |
+| A BigInt sent as a JSON number past 2^53 (digits lost) | 400 | `unsafe_integer` |
+| Delete blocked by rows that reference it | 400 | `foreign_key_constraint_failed` |
 | Check constraint violated | 400 | `database_constraint_failed` |
 | Value too long / out of range / invalid | 400 | `value_too_long` / `value_out_of_range` / `invalid_value` |
 | Invalid request body (type, missing field) | 400 | `data_validation_error` — `message` says which field and why, `data.field` names it |
