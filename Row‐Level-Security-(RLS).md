@@ -4,6 +4,68 @@ With row-level security, PostgreSQL itself decides which rows a user reaches. A 
 
 It adds to the rules in [`src/config/acl.ts`](Access-Control-(ACL)), which are enough for many projects. It costs some speed: every query then runs in a transaction of its own that first tells the database who is asking.
 
+## Set it up in four steps
+
+Run `npm run setup`, open **Row-level security** and go through the cards. You need no SQL. Every statement is shown before it runs.
+
+**1. The API's database role.** PostgreSQL applies no policy to a superuser or to the owner of the tables, and that is what most projects connect as. The page says so and creates a role for the API that may only read and write rows. The connection you used so far becomes `DATABASE_URL_ADMIN`: sign-in, migrations and the wizard keep using it.
+
+**2. Whose rows are they?** Either everyone in an organization shares its rows, or each user has rows of their own. Rapidd reads the answer from your schema: a user table with an `organization_id`, a membership table between the two, or neither. Two optional answers: which members count (not the ones whose invitation is still open), and who sees every row (your own staff).
+
+**3. Table by table.** Every table gets a proposal:
+
+| Rule | Meaning | Proposed for |
+|---|---|---|
+| Own rows only | the rows that belong to the organization or user, also through other tables: a comment belongs to a task, the task to a project, the project to the organization | tables with a way to the owner |
+| Everyone reads, own rows change | the same, but reading is open | your choice |
+| People they share an organization with | a user sees the people in their organizations | the user table |
+| Everyone reads, nobody changes | lists all customers use, such as countries | tables without a way to the owner |
+| No rule | only `src/config/acl.ts` decides | your choice |
+
+Press **Apply**. The rules go in all at once or not at all. In a project with `prisma/migrations` they are written as a migration, so your other environments get them with `prisma migrate deploy`.
+
+**4. What a user sees.** Pick a user, and the page counts the rows of every table they reach, asked with the API's own role. If a number is wrong, change the rule and apply again.
+
+Added a table later? Open the page again. It proposes a rule for the new table and leaves the others alone. **Remove the rules** takes all of them back; policies you wrote yourself stay.
+
+The answers are in `config/rls.json` under `rules`. They describe what was set up; PostgreSQL enforces the policies in the database, not this file.
+
+### What changes for your code
+
+- **Requests: nothing.** Routes, models and hooks work as before and see fewer rows. A foreign record answers 404, as if it didn't exist.
+- **Jobs and scripts have no signed-in user, so they see no rows.** Use `authPrisma` from `src/core/prisma` there. It connects with `DATABASE_URL_ADMIN`.
+- **A new organization belongs to nobody yet**, so the API can't create one through a normal model. Create it with `authPrisma`, together with its first member:
+
+```typescript
+// routes/api/v1/signup.ts → POST /api/v1/signup
+import type { FastifyPluginAsync } from 'fastify';
+import { authPrisma } from '../../../src/core/prisma';
+
+const signup: FastifyPluginAsync = async (fastify) => {
+    fastify.post('/', async (request, reply) => {
+        fastify.requireAuth(request);
+        const { name } = request.body as { name: string };
+        const organization = await authPrisma.organizations.create({
+            data: { name, memberships: { create: { user_id: request.user!.id } } },
+        });
+        return reply.code(201).send(organization);
+    });
+};
+
+export default signup;
+```
+
+`authPrisma` knows no access rules either: decide here who may call this.
+
+- **Whoever may change the column that decides may change what they see.** Keep an `is_admin` or `organization_id` in the user table out of [`getWritableFields`](Access-Control-(ACL)#getwritablefields).
+- **Implicit many-to-many tables** (`tags Tag[]` on both sides, no model in between) have no model and get no rule. Write the join table as a model if its rows must be protected.
+
+### Speed
+
+The policies look up the user's organizations once per query, not once per row. On a table with a million rows, a page of 25 of an organization's own records took 0.2 ms instead of 0.03 ms.
+
+It takes longer for tables that are several steps away from the organization, when that organization has very many rows in between. With 50,000 tasks in one organization, a list of its comments (comment → task → project → organization) took 24 ms. If you have such a table, give it an `organization_id` of its own and choose that as its owner on the page. An index on the columns that lead to the owner always helps; the wizard's *Indexes* finds missing ones.
+
 ## How It Works
 
 1. You declare which SQL session variables the API sets — from the signed-in user or a request
@@ -14,9 +76,10 @@ It adds to the rules in [`src/config/acl.ts`](Access-Control-(ACL)), which are e
 
 This happens transparently — you write standard Prisma code and RLS is applied automatically.
 
-## With the setup wizard
+## Variables and policies by hand
 
-*Row-level security* in the [setup wizard](Setup) does the whole setup:
+The same wizard page has everything in single pieces under *Variables and policies by hand*, for
+rules the four steps don't cover:
 
 - **Enforcement** — whether the policies can work at all: the API's database role must not be a
   superuser or have `BYPASSRLS`; a role that owns a table skips its policies unless the table
@@ -185,10 +248,11 @@ DATABASE_URL="postgresql://app_user:pass@localhost:5432/mydb"
 DATABASE_URL_ADMIN="postgresql://admin_user:pass@localhost:5432/mydb"
 ```
 
-The admin connection (`authPrisma`) is used for:
-- User lookup during login
-- Password verification
-- Token refresh (user re-fetch)
+The admin connection must own the tables or have `BYPASSRLS`. It is used for:
+- User lookup during login, password verification, token refresh (`authPrisma`)
+- The Prisma commands (`prisma migrate`, `prisma db push`): changing a table needs its owner
+- The setup wizard and `npm run create-user`
+- Your own jobs and scripts, when they use `authPrisma`
 
 ## Common Patterns
 
@@ -275,13 +339,18 @@ const rlsContext: RlsContextFn = (request) => ({
 ### 1. Create Application Roles
 
 ```sql
--- Admin role (bypasses RLS)
-CREATE ROLE app_admin LOGIN PASSWORD 'admin-password';
+-- Admin role: bypasses RLS. Rights on the tables alone would not do that. The role that owns
+-- the tables works as well, unless a table has FORCE ROW LEVEL SECURITY
+CREATE ROLE app_admin LOGIN BYPASSRLS PASSWORD 'admin-password';
 GRANT ALL ON ALL TABLES IN SCHEMA public TO app_admin;
 
 -- Application role (subject to RLS)
 CREATE ROLE app_user LOGIN PASSWORD 'user-password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_user;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO app_user;
+-- Tables created later by the owner of the schema
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app_user;
 ```
 
 ### 2. Enable RLS on Tables
@@ -369,7 +438,7 @@ Both RLS and ACL control data access. They serve different purposes and can be u
 | Feature | ACL | RLS |
 |---------|-----|-----|
 | Enforcement | Application level | Database level |
-| Bypass risk | Application bugs can bypass | Cannot be bypassed |
+| Bypass risk | Application bugs can bypass | Only a connection with the owner's or a `BYPASSRLS` role |
 | Performance | Adds `WHERE` clauses via Prisma | Native database optimization |
 | Complexity | TypeScript functions | SQL policies |
 | Supported databases | All | PostgreSQL only |
@@ -406,7 +475,7 @@ For the Model class, all operations (getMany, get, create, update, delete) autom
 - **PostgreSQL only** - MySQL/MariaDB don't have native RLS
 - **Performance overhead** - Every query is wrapped in a transaction. For read-heavy workloads, this adds overhead
 - **Prisma limitations** - Some complex Prisma operations may not work as expected with RLS (e.g., `createMany` doesn't trigger `$allOperations` per row)
-- **Policies from the wizard are equality checks** — a column equals a variable (all or any), plus an optional bypass value. Write anything else (subqueries, ranges, functions) in SQL; the wizard lists and can drop every policy either way
+- **Policies from the policy builder are equality checks** — a column equals a variable (all or any), plus an optional bypass value. Write anything else (subqueries, ranges, functions) in SQL; the wizard lists and can drop every policy either way
 
 ## Debugging
 

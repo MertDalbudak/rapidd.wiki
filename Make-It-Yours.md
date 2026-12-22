@@ -22,6 +22,14 @@ and access rules you have edited are never overwritten, so you can add a table a
 at any time. The new table gets a model and an endpoint. Its access rule is yours to write: until
 there is one, every signed-in user can reach the table, or nobody with `ACL_DEFAULT=deny`.
 
+**Mistakes show early.** The names of your tables, fields and relations are types. Write `getMany({ include:
+'autor' })`, and your editor marks it. `npm run typecheck` checks the whole project, and
+[`npm test`](Getting-Started#tests) tells you when a route answers without sign-in or a table has no rule.
+
+**You work with an AI assistant?** Every project has an `AGENTS.md` that explains it to one: where things
+go, the commands, the usual mistakes. Add what is special about your project. This documentation is in
+`docs/rapidd/`, in the version your project was made with.
+
 The examples use a `posts` table with `title`, `status`, `published_at` and `author_id`.
 
 ---
@@ -60,11 +68,7 @@ everywhere a record can turn up, including relations and filters.
 ## 3. Hooks
 
 A hook runs before or after a record is read or written, whichever endpoint it came through. Put
-yours in `src/middleware/model.ts`, and activate the file once in `main.ts`:
-
-```typescript
-import './src/middleware/model';
-```
+yours in `src/middleware/model.ts`:
 
 ```typescript
 import { modelMiddleware } from '../core/middleware';
@@ -97,7 +101,7 @@ Leave out the last argument and the hook runs for every table.
 When something has a name in your project, give it a method. `src/models/Posts.ts` is yours:
 
 ```typescript
-export class Posts extends Model {
+export class Posts extends Model<'posts'> {
     constructor(options?: ModelOptions) {
         super('posts', options);
     }
@@ -132,6 +136,20 @@ A file in `routes/` is an endpoint. Its path is its URL:
 fastify.post('/:id/publish', async (request) => {
     const { id } = request.params as { id: string };
     return (request.model as Posts).publish(id);
+});
+```
+
+**Set what clients may not.** `request.model` acts for the user, so it doesn't write fields that
+`getWritableFields` leaves out. Check who may do this, then write with the system user:
+
+```typescript
+// routes/api/v1/posts.ts → POST /api/v1/posts/7/approve, with approved_at not writable for clients
+fastify.post('/:id/approve', async (request) => {
+    const { id } = request.params as { id: string };
+    if (!request.user!.is_editor) throw new ErrorResponse(403, 'no_permission');
+    await request.model!.get(id); // throws unless this user may see the post
+    await new Posts({ user: createSystemUser() }).update(id, { approved_at: new Date() });
+    return request.model!.get(id); // read as the user: the system user sees hidden fields too
 });
 ```
 

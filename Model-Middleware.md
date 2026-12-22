@@ -14,10 +14,12 @@ Middleware hooks intercept Model operations at two points:
 ## Registration
 
 Middleware is registered in `src/middleware/model.ts` (part of the project `create-project`
-makes, with commented examples). It runs once imported: uncomment the line in `main.ts`
+makes, with commented examples). `main.ts` and `test/helper.ts` load that file. A script that should run
+the hooks imports it itself, and so does a project made with 3.1 or older: put this line into `main.ts`,
+after `await firstBoot()`, because hooks can only load once the Prisma client is generated:
 
 ```typescript
-import './src/middleware/model';
+await import('./src/middleware/model');
 ```
 
 ```typescript
@@ -84,6 +86,7 @@ interface MiddlewareContext {
     id?: string | number;             // Record ID (get/update/delete)
     result?: unknown;                 // Query result (after hooks)
     query?: string | Record<string, unknown>; // Filter query (getMany/count)
+    where?: Record<string, unknown>;  // getMany: conditions of the server, on top of the client's filter
     include?: string | Record<string, unknown>; // Relations to include
     take?: number;                    // Pagination limit
     skip_offset?: number;             // Pagination offset
@@ -163,15 +166,22 @@ When `ctx.softDelete = true` and `ctx.data` is set, the Model performs an `updat
 
 ### Filter Soft-Deleted Records
 
-Combine soft delete with a `getMany` hook to exclude deleted records:
+The access rule is the place to hide them. It applies to lists, single records, counts and
+wherever a post is a relation of something else:
 
 ```typescript
-// Hide soft-deleted posts from queries
+// src/config/acl.ts
+posts: {
+    getAccessFilter: () => ({ deletedAt: null }),
+},
+```
+
+To hide them from lists only, add the condition to `ctx.where`. Leave `ctx.query` alone: it is the client's
+filter, as text.
+
+```typescript
 modelMiddleware.use('before', 'getMany', async (ctx) => {
-    ctx.query = {
-        ...(typeof ctx.query === 'object' ? ctx.query : {}),
-        deletedAt: null,
-    };
+    ctx.where = { ...ctx.where, deletedAt: null };
     return ctx;
 }, 'posts');
 ```
@@ -386,4 +396,4 @@ For `getMany`:
 3. **Keep middleware fast** - It runs on every request. Avoid expensive operations in `getMany` hooks
 4. **Use model-specific middleware** - Don't check `ctx.model.name` in global middleware; use the model parameter instead
 5. **Use `abort` for cache hits** - Not for error cases. Throw `ErrorResponse` for errors so they get proper HTTP status codes
-6. **Import the middleware file** - `src/middleware/model.ts` runs only once imported: uncomment `import './src/middleware/model';` in `main.ts`
+6. **Import the hooks in scripts** - `main.ts` and the tests load `src/middleware/model.ts`; a script of yours has to import it

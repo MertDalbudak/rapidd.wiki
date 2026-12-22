@@ -41,6 +41,12 @@ another parent's records. Ids in the path are parsed by the key's type (see [Rec
 | `sort` | string | (none) | Sort as `field:order`, e.g. `sort=name:desc` (order defaults to `asc`) |
 | `totalResults` | string | (none) | Set to `true` to include total count in response |
 
+A parameter the endpoint doesn't know answers `400 unknown_query_parameter`. A filter outside `q` is the
+usual reason, and the message says how to write it: `?status=done` → `?q=status=done`. Before, such a
+parameter was ignored and the list came back unfiltered. Parameters your own code reads from
+`request.query` are not affected as long as the route doesn't also call `parseListQuery()`; if it does, name
+them there: `request.parseListQuery({ allow: ['since'] })`.
+
 When `PAGINATION_MODE=page`, additional parameters are available:
 
 | Parameter | Type | Default | Description |
@@ -121,7 +127,7 @@ treated by what it carries:
 | Item | In a create (`POST`) | In an update (`PATCH`) |
 |------|----------------------|------------------------|
 | No key | created | created |
-| Only its key | links the existing row — it moves under this parent, so it must be readable and updatable for the user | the same; a row whose key includes the parent's (a join row) is linked when there and created when not |
+| Only its key | links the existing row — it moves under this parent, so it must be readable and updatable for the user, and its foreign key [writable](Access-Control-(ACL)#getwritablefields) | the same; a row whose key includes the parent's (a join row) is linked when there and created when not |
 | Its key and data | created with that key (`409` when it is taken) — an autoincrement key is the database's when the item also links a relation (Prisma takes such a key only without one) | upserted — or only updated, when the user may not create it or it (or a row it creates) lacks what a new row needs |
 
 - **The parent's part of a key comes from the parent.** For `org_members (org_id, user_ref)` under
@@ -489,7 +495,7 @@ pages neither repeat nor skip rows. Pass `sort` for another order; rows that tie
 - Fields hidden from the user by ACL `getOmitFields` cannot be sorted on (returns `403`)
 - Invalid values return a 400 error with a translated message
 
-> The legacy `sortBy` / `sortOrder` parameters are no longer accepted.
+> The legacy `sortBy` / `sortOrder` parameters answer `400 unknown_query_parameter`.
 
 ---
 
@@ -593,6 +599,10 @@ by the framework's global error handler — generated routes don't need `try/cat
 
 | Scenario | Status | Message Key |
 |----------|--------|-------------|
+| A parameter the endpoint doesn't know | 400 | `unknown_query_parameter` |
+| A filter outside `q` (`?status=done`) | 400 | `filter_outside_q` |
+| A condition in `q` without a value (`q=status`) | 400 | `invalid_filter_condition` |
+| Unknown field in `fields` | 400 | `invalid_field` |
 | Invalid filter field | 400 | `invalid_filter_field` |
 | Filtering/sorting a restricted field | 403 | `field_not_filterable` |
 | Filtering a relation by scalar (no FK) | 400 | `cannot_filter_relation_directly` |

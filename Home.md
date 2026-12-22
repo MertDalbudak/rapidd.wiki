@@ -20,6 +20,7 @@ is yours to change. These pages show you how.
 | call another system | [ApiClient](ApiClient) |
 | answer in the user's language | [Internationalization](Internationalization-(i18n)) |
 | limit how often clients may call | [Rate Limiting](Rate-Limiting) |
+| test my API | [Getting Started: Tests](Getting-Started#tests) |
 | look up a setting | [Configuration](Configuration) |
 | go live | [Deployment & Production](Deployment-&-Production) |
 
@@ -42,7 +43,7 @@ your-project/
       rls.ts             ● # Row-level security context
     middleware/
       model.ts           ● # Before/after CRUD hooks
-    models/              ● # Your models
+    models/              ● # Your models (schema-types.ts: the schema as types, generated)
     orm/
       Model.ts             # Base model with ACL + middleware
       QueryBuilder.ts      # REST -> Prisma query translation
@@ -77,5 +78,8 @@ your-project/
     app.json             ● # Services, auth strategies per path, languages
     rate-limit.json      ● # Per-path rate limit config
   .env                   ● # Environment configuration
+  test/                  ● # Your tests, with four that every project starts with
+  docs/rapidd/             # This documentation
+  AGENTS.md              ● # The project, explained to AI assistants
   main.ts                ● # Entry point: plugins, hooks
 ```

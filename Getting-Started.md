@@ -108,7 +108,18 @@ This generates:
 - `src/config/acl.ts` - Access control configuration (if not already present); credential columns
   (password hashes, secrets, tokens) are omitted from responses by default
 
-### 5. Start the development server
+- `src/models/schema-types.ts` - Your schema as types; the only file that is written again each time
+
+### 5. Create the first user
+
+```bash
+npm run create-user -- email=anna@example.com
+```
+
+It prints a generated password, once. Without fields, it lists the ones your user table has. To set the
+password yourself, add `--password-stdin` and pass it through standard input.
+
+### 6. Start the development server
 
 ```bash
 npm run dev
@@ -168,6 +179,11 @@ my-project/
     ...
   config/
     app.json                # Other systems you call, languages
+  test/
+    api.test.ts             # Tests every project starts with
+    helper.ts               # Requests as a user of your choice
+  docs/rapidd/              # This documentation
+  AGENTS.md                 # The project, explained to AI assistants
   .env                      # Environment variables
   main.ts                   # Entry point
   package.json
@@ -210,6 +226,39 @@ curl "http://localhost:3000/api/v1/users?q=name=%25John%25"
 # Include relations
 curl "http://localhost:3000/api/v1/users?include=posts"
 ```
+
+## Tests
+
+```bash
+npm run typecheck    # names and types, the whole project
+npm test             # the tests in test/
+```
+
+Four tests are there from the start: the API reaches its database, every route file loads, no route
+answers without sign-in, and every table has access rules.
+
+A test of your own signs in as someone and calls the API. No server has to run:
+
+```typescript
+// test/tasks.test.ts
+import { before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { database, needsTestDatabase, resetDatabase, signInAs } from './helper';
+
+before(resetDatabase); // every run starts with empty tables
+
+test('a user sees only their own tasks', needsTestDatabase, async () => {
+    await database.users.create({ data: { email: 'anna@example.com', password: '-' } });
+    const anna = await signInAs({ email: 'anna@example.com' });
+    const { status, body } = await anna.get('/api/v1/tasks');
+    assert.equal(status, 200);
+    assert.ok(body.data.every((task: any) => task.assignee_id === anna.user.id));
+});
+```
+
+Tests that write need a database of their own. Create an empty one, put its address into `.env` as
+`TEST_DATABASE_URL`, and run `npm run test:db` to create the tables. Tests marked `needsTestDatabase` are
+skipped until then, and nothing in `test/helper.ts` writes to the database of the API.
 
 ## Adding Authentication
 
@@ -285,7 +334,7 @@ main();
 
 Notes for direct Model use: `Decimal` columns come back as Prisma `Decimal` objects (use
 `Number(x)` / `String(x)`; they JSON-serialize to number strings at the HTTP edge);
-`Model.count("status=active")` takes the filter string directly (not wrapped as `{ q }`);
+`count("status=active")` and `count({ status: 'active' })` take the filter directly (not wrapped as `{ q }`);
 and `getMany` defaults `totalResults: true` (pass `false` for the `hasMore` cursor shape).
 `getMany({ where })` adds a server-side Prisma `where` (AND-ed with the client filter and the
 ACL — never pass unparsed client input there); `q` may also be an object of field equality

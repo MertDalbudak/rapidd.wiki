@@ -40,8 +40,10 @@ The groups below follow `.env.example` and the setup wizard: the same sections, 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DATABASE_URL` | **required** | Prisma connection string. Must start with `postgresql://`, `postgres://`, `mysql://`, or `mariadb://` |
-| `DATABASE_URL_ADMIN` | same as `DATABASE_URL` | Separate connection that bypasses RLS. Used for auth queries |
+| `DATABASE_URL_ADMIN` | same as `DATABASE_URL` | The connection of the tables' owner, which row-level security doesn't restrict. Used for sign-in, the Prisma commands, the setup wizard and `create-user` |
 | `DATABASE_PROVIDER` | auto-detected | Override auto-detection: `postgresql` or `mysql` |
+| `TEST_DATABASE_URL` | (none) | A second database for [tests](Getting-Started#tests) that write. Never the one of `DATABASE_URL` |
+| `TEST_DATABASE_URL_ADMIN` | same as `TEST_DATABASE_URL` | Its owner's connection, when the tests run with row-level security |
 
 Connection string parameters — the same URL works for the API and for Prisma's CLI:
 
@@ -82,7 +84,7 @@ Redis is optional. When neither `REDIS_URL` nor `REDIS_HOST` is set, rate limiti
 | `RLS_ENABLED` | `true` on PostgreSQL | `false` turns row-level security off. MySQL and MariaDB have none |
 | `RLS_NAMESPACE` | `app` | Namespace of the RLS variables (`app.current_user_id`) |
 
-RLS variables are configured in `src/config/rls.ts` — not via environment variables. See [Row-Level Security](Row‐Level-Security-(RLS)) for details.
+RLS variables are configured in `config/rls.json` or `src/config/rls.ts` — not via environment variables. See [Row-Level Security](Row‐Level-Security-(RLS)) for details.
 
 #### Browser access
 

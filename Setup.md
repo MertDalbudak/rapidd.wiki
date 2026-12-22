@@ -72,7 +72,7 @@ port (`PORT=3001 npm run setup`). In the Docker image: `docker run … <image> s
 | **Data model & API** | The schema's actions — read it from the database, create tables, apply migrations, generate the Prisma client — and every model with its generated model class, REST route and whether `src/config/acl.ts` has an entry for it (with a warning when credential columns would be returned). Select models and generate model classes, routes and `src/config/acl.ts` (while it has no entries). Rename relations (see [Relation names](#relation-names)), and add the indexes lookups lack (see [Indexes](#indexes)) |
 | **Sign-in** | Identity providers (local, LDAP / Active Directory, OpenID Connect, SAML, WebDAV), tokens, sessions, transport, the user table, how external identities become users — with connection tests and an optional test sign-in. SAML: upload the identity provider's metadata (or give its URL), see what it says — entity id, sign-on URL, certificates and their expiry — and the values to register this API there, with its metadata to download (see [SAML](#saml)) |
 | **First user** | The first account of the user table; the form follows the schema |
-| **Row-level security** | PostgreSQL: whether policies can work (is the API's role a superuser, does it own the tables, can sign-in bypass them), the session variables the API sets (`config/rls.json`), every table with its policies — and a policy builder that previews the SQL before it runs. See [Row-Level Security](Row‐Level-Security-(RLS)) |
+| **Row-level security** | PostgreSQL: four steps from nothing to protected tables. Create a database role for the API, say whose rows they are, check the rule proposed for every table, and look at the result as one of your users. Session variables, single policies and a policy builder are below it. See [Row-Level Security](Row‐Level-Security-(RLS)) |
 | **Rate limits** | The default limit and rules per path, with suggestions from your routes and a check which rule applies to a path. See [Rate Limiting](Rate-Limiting) |
 | **Services** | The external APIs your app calls with `ApiClient`: base URL, authorization (credentials stay in the environment as `${NAME}`), default headers and parameters, endpoints — and a test call per endpoint. See [ApiClient](ApiClient) |
 | **Environment** | Every variable of the env file, by group, searchable, with defaults, help, source and validation |
@@ -211,10 +211,11 @@ Indexes are only ever added — never dropped or changed — and only the `CREAT
 Prisma generates for them run: a diff with anything else is refused.
 
 Row-level security changes run with `DATABASE_URL_ADMIN` when set (changing a table's security
-needs its owner), in one transaction. Their SQL is generated on the server from names checked
+needs its owner), in one transaction — or as a migration, when the project has `prisma/migrations`. Their SQL is generated on the server from names checked
 against the schema — the browser only describes the policy.
 
-The first user can only be created while the user table is **empty**.
+The first user can only be created while the user table is **empty**. `npm run create-user` adds
+one at any time, from the terminal.
 
 ## Where the configuration goes
 

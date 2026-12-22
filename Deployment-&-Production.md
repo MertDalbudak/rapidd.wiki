@@ -123,7 +123,7 @@ Kubernetes (Review → Export), and when to set `SETUP_WIZARD=off`.
 
 | Variable | Why |
 |----------|-----|
-| `DATABASE_URL_ADMIN` | Separate RLS-bypass connection for auth |
+| `DATABASE_URL_ADMIN` | With row-level security: the owner's connection, for sign-in and migrations |
 | `REDIS_URL` (or `REDIS_HOST`) | Shared sessions and rate limits across instances |
 | `TRUST_PROXY` | Your proxies' addresses or hop count — correct client IPs, no spoofing |
 | `NODE_ENV=production` | Enables security headers, rate limiting, strict CORS |

@@ -77,14 +77,14 @@ Every customer sees only their own data. Give the tables a `tenant_id`, and the 
 
 ```typescript
 // src/config/acl.ts
-import { getFields } from '../core/dmmf';
+import { fieldsExcept } from '../core/dmmf';
 
 orders: {
     getAccessFilter: (user) => ({ tenant_id: user.tenant_id }),
     getUpdateFilter: (user) => ({ tenant_id: user.tenant_id }),
     getDeleteFilter: (user) => ({ tenant_id: user.tenant_id }),
     // The customer is set by the hook, never by the client
-    getWritableFields: () => Object.keys(getFields('orders')).filter((field) => !['tenant_id', 'tenant'].includes(field)),
+    getWritableFields: () => fieldsExcept('orders', 'tenant_id'),
 },
 ```
 
@@ -96,13 +96,15 @@ modelMiddleware.use('before', 'create', async (ctx) => {
 }, 'orders');
 ```
 
+`fieldsExcept` leaves out `tenant` together with `tenant_id`, because both write the same column.
 `getWritableFields` matters here. The filters decide which records a user reaches, not what they write
 into them. Without it, a client could move an order to another customer.
 
 **Do the same for `users`.** The generated rule lets every user change every user, `tenant_id` included.
 
 On PostgreSQL, the database can enforce it as well, so that a mistake in your code can't leak anything.
-See [Multi-Tenant Isolation](Row‐Level-Security-(RLS)#multi-tenant-isolation).
+The setup page proposes the rules for all tables from your schema:
+[Set it up in four steps](Row‐Level-Security-(RLS)#set-it-up-in-four-steps).
 
 ## Customers who bring their own sign-in
 
@@ -255,7 +257,8 @@ async function main() {
 main();
 ```
 
-Hooks run here too, if the script imports `src/middleware/model`.
+Hooks run here too, if the script imports `src/middleware/model`. With row-level security, such a script
+sees no rows, because nobody is signed in: query with `authPrisma` instead of the models there.
 
 ## From one server to many
 

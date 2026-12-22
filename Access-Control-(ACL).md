@@ -56,6 +56,18 @@ schema. `user.id` is always the user row's key, whatever its column is called (`
 | What `resolveUser` returns | `src/config/auth.ts` |
 | `{ id: null }` | Every request while sign-in is off (`AUTH_PROVIDERS=none`) |
 
+**It is the row as it was at sign-in,** read again at every token refresh. Someone who is no longer an
+administrator keeps that access until then, up to a day by default. When a change has to count at
+once, end the person's sessions in a hook:
+
+```typescript
+// src/middleware/model.ts
+modelMiddleware.use('after', 'update', async (ctx) => {
+    if (ctx.data && 'is_admin' in ctx.data) await getAuth()?.revokeUserSessions(ctx.result.id);   // from '../auth/Auth'
+    return ctx;
+}, 'users');
+```
+
 ```typescript
 // A role column
 const isAdmin = (user: RapiddUser) => user.role === 'admin';
@@ -91,6 +103,13 @@ Models without an entry then deny create, read, update and delete — and are sk
 
 An `acl.ts` that does not load (a syntax error, a broken import) stops the API at start —
 access control never silently disappears.
+
+### Mistakes the compiler finds
+
+`rapidd build` writes the names and types of your schema to `src/models/schema-types.ts`. With it, a
+misspelled model, field or relation in `acl.ts` is an error in your editor and in
+`npm run typecheck`, and `user` has the columns of your user table. If your users come from an identity
+provider without a user table, they have whatever it says, and the compiler doesn't check them.
 
 ## ACL Methods
 
@@ -389,8 +408,10 @@ The behavior depends on how the model was constructed:
 - **REST edge (`strictWrites: true`)** — a payload containing a non-writable field is
   **rejected** with `403 fields_not_writable`, listing the offending fields. Generated routes
   construct models with `strictWrites: true`, so API clients get a hard error.
-- **Internal calls (default)** — non-writable fields are **silently stripped** so your own
-  backend logic can still set protected fields without tripping over the whitelist.
+- **Internal calls (default)** — non-writable fields are **silently left out**: the call succeeds
+  without writing them. To set a protected field in your own code, set it in a
+  [before-hook](Model-Middleware) (what a hook sets is written), or use a model with the
+  [system user](#the-system-user), as in [Make It Yours](Make-It-Yours#5-endpoints).
 
 ```typescript
 const acl: AclConfig = {
@@ -404,6 +425,21 @@ const acl: AclConfig = {
     },
 };
 ```
+
+To allow everything but a few fields, name those. Fields you add to the table later are writable then:
+
+```typescript
+import { fieldsExcept } from '../core/dmmf';
+
+getWritableFields: () => fieldsExcept('users', 'is_admin', 'organization_id'),
+```
+
+A foreign key and its relation write the same column. `fieldsExcept('tasks', 'author_id')` therefore leaves
+out `author` as well: with `{ "author": { "connect": { "id": 5 } } }` a client could set it otherwise. In a
+list of your own, leave out both. From the other side it is covered: `PATCH /users/5` with
+`{ "tasks": [{ "id": 7 }] }` would make user 5 the author of task 7, so it answers `403 fields_not_writable` for
+users who may not write `author_id`. A task *created* that way does belong to user 5. If clients may not do
+that either, leave `tasks` out of the writable fields of `users`.
 
 A request like `PATCH /api/v1/users/1` with `{ "name": "X", "is_admin": true }` from a
 non-admin returns `403 fields_not_writable` with `data.fields = ["is_admin"]`. The whitelist
